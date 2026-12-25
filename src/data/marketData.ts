@@ -1,6 +1,6 @@
 import type {IndexItem, MutualFundItem, StockItem} from '../types';
 
-export const LOGO_SRC = '/src/assets/images/brahmastra_logo_1798224625205.jpg';
+export const LOGO_SRC = '/assets/aistudio/WhatsApp_Image_2026-12-26_at_1.36.11_AM_f7c57e5c.jpeg';
 export const HERO_BG_SRC = '/src/assets/images/brahmastra_hero_bg_1798224628554.jpg';
 
 export const INDICES: IndexItem[] = [

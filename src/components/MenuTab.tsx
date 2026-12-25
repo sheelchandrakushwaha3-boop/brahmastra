@@ -150,17 +150,27 @@ export function MenuTab({
         })}
       </div>
 
-      {/* Desk Access — strictly NEVER shown when signed in as a Client */}
+      {/* Desk Access — strictly NEVER shown when signed in as a Client or Employee */}
       {role === 'guest' && (
-        <div className="flex justify-center pt-1">
-          <button
-            onClick={onOpenDeskLogin}
-            className="min-h-[44px] px-4 rounded-xl text-xs font-medium text-[#64748B] hover:text-[#0F172A] flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            Desk Console Sign In
-          </button>
-        </div>
+        <button
+          onClick={onOpenDeskLogin}
+          className="w-full px-4 py-3.5 rounded-2xl bg-white border border-[#E2E8F0] hover:border-[#0F3D8A]/40 flex items-center justify-between gap-3 transition-colors text-left min-h-[56px] cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#07142B] text-[#FBBF24] flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="font-display text-sm font-bold text-[#0F172A]">
+                Desk Console Sign In
+              </p>
+              <p className="text-xs text-[#64748B]">
+                Owner &amp; Staff login
+              </p>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-[#64748B] shrink-0" />
+        </button>
       )}
     </div>
   );

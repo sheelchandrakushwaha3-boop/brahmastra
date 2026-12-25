@@ -33,8 +33,23 @@ interface StoredClient {
   email: string;
   active: boolean;
   assignedEmployeeId?: string | null;
+  plan?: 'demo' | 'paid';
+  planExpiresAt?: string | null;
+  paymentStatus?: 'none' | 'pending' | 'verified';
+  paymentRef?: string;
+  paymentSubmittedAt?: string | null;
   createdAt: string;
   lastSeenAt: string | null;
+}
+
+interface StoredPaymentConfig {
+  upiId: string;
+  payeeName: string;
+  monthlyAmount: number;
+  planLabel: string;
+  qrImageUrl: string;
+  note: string;
+  updatedAt: string;
 }
 
 interface StoredEmployee {
@@ -120,6 +135,23 @@ interface StoreData {
   items: StoredFeedItem[];
   chatMessages: StoredChatMessage[];
   sessions: StoredSession[];
+  paymentConfig: StoredPaymentConfig;
+}
+
+const DEMO_DAYS = 3;
+const PAID_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function createDefaultPaymentConfig(): StoredPaymentConfig {
+  return {
+    upiId: '',
+    payeeName: 'BRAHMASTRA Desk',
+    monthlyAmount: 999,
+    planLabel: 'Monthly Paid Plan (30 Days)',
+    qrImageUrl: '',
+    note: 'Scan the QR or pay to the UPI ID below, then enter your UTR / Ref No. and tap I Have Paid. Our desk verifies and activates your 30-day access.',
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 // --------------- Default Seed Data ---------------
@@ -263,6 +295,7 @@ function createInitialStore(): StoreData {
     employees: [],
     chatMessages: [],
     sessions: [],
+    paymentConfig: createDefaultPaymentConfig(),
   };
 }
 
@@ -290,6 +323,10 @@ function loadStore(): StoreData {
         sessions: Array.isArray(parsed.sessions)
           ? parsed.sessions.filter((s) => s && typeof s.expiresAt === 'number' && s.expiresAt > Date.now())
           : [],
+        paymentConfig:
+          parsed.paymentConfig && typeof parsed.paymentConfig === 'object'
+            ? {...createDefaultPaymentConfig(), ...parsed.paymentConfig}
+            : createDefaultPaymentConfig(),
       };
       return loaded;
     }
@@ -540,6 +577,59 @@ function getPresenceStats(): {onlineCount: number; totalActiveClients: number} {
   return {onlineCount, totalActiveClients: activeClients.length};
 }
 
+function isClientPlanExpired(client: StoredClient): boolean {
+  if (!client.planExpiresAt) return false;
+  const ts = Date.parse(client.planExpiresAt);
+  if (Number.isNaN(ts)) return false;
+  return Date.now() > ts;
+}
+
+function getClientDaysLeft(client: StoredClient): number {
+  if (!client.planExpiresAt) return 30;
+  const ts = Date.parse(client.planExpiresAt);
+  if (Number.isNaN(ts)) return 0;
+  return Math.max(0, Math.ceil((ts - Date.now()) / DAY_MS));
+}
+
+function serializeClientProfile(client: StoredClient) {
+  const plan: 'demo' | 'paid' = client.plan === 'paid' ? 'paid' : 'demo';
+  const expired = isClientPlanExpired(client);
+  return {
+    id: client.id,
+    name: client.name,
+    mobile: client.mobile,
+    email: client.email,
+    plan,
+    planExpiresAt: client.planExpiresAt || null,
+    isExpired: expired,
+    daysLeft: expired ? 0 : getClientDaysLeft(client),
+    paymentStatus: client.paymentStatus || 'none',
+    paymentRef: client.paymentRef || '',
+  };
+}
+
+function emitClientPlanUpdate(client: StoredClient): void {
+  const set = clientSockets.get(client.id);
+  if (!set) return;
+  const payload = serializeClientProfile(client);
+  for (const r of set) {
+    writeSse(r, 'client:plan_updated', payload);
+  }
+}
+
+function emitPaymentPendingToDesk(client: StoredClient): void {
+  const payload = {
+    clientId: client.id,
+    name: client.name,
+    mobile: client.mobile,
+    paymentRef: client.paymentRef || '',
+    paymentSubmittedAt: client.paymentSubmittedAt || new Date().toISOString(),
+  };
+  for (const r of adminSockets) {
+    writeSse(r, 'payment:pending', payload);
+  }
+}
+
 function broadcastPresenceToDesk(): void {
   const stats = getPresenceStats();
   for (const res of adminSockets) {
@@ -618,7 +708,9 @@ function broadcastItemEvent(eventType: 'item:new' | 'item:update' | 'item:delete
   const full = item as StoredFeedItem;
   const clientPayload = sanitizeItemForClient(full);
   const deskPayload = formatItemForAdmin(full);
-  for (const set of clientSockets.values()) {
+  for (const [cid, set] of clientSockets.entries()) {
+    const c = store.clients.find((x) => x.id === cid);
+    if (c && isClientPlanExpired(c)) continue;
     for (const res of set) writeSse(res, eventType, clientPayload);
   }
   for (const res of guestSockets) writeSse(res, eventType, clientPayload);
@@ -711,20 +803,19 @@ app.get('/api/auth/me', (req: Request, res: Response) => {
   res.json({
     authenticated: true,
     role: 'client',
-    client: {
-      id: client.id,
-      name: client.name,
-      mobile: client.mobile,
-      email: client.email,
-    },
+    client: serializeClientProfile(client),
   });
 });
 
 // Client direct instant login (10-digit Indian mobile + valid email, NO OTP)
+// Supports two separate windows:
+//   mode: 'demo' → 3-day free trial (auto-prompts Payment QR after 3 days; cannot reset)
+//   mode: 'paid' → Registered 30-day monthly paid clients
 app.post('/api/auth/client-login', (req: Request, res: Response) => {
   const mobile = String(req.body?.mobile || '').replace(/\D/g, '').slice(-10);
   const email = String(req.body?.email || '').trim().toLowerCase();
   const nameRaw = String(req.body?.name || '').trim().slice(0, 80);
+  const mode: 'demo' | 'paid' = req.body?.mode === 'paid' ? 'paid' : 'demo';
 
   if (!isValidIndianMobile(mobile)) {
     res.status(400).json({error: 'Enter a valid 10-digit Indian mobile number starting with 6–9.'});
@@ -741,12 +832,22 @@ app.post('/api/auth/client-login', (req: Request, res: Response) => {
       res.status(403).json({error: 'This account is currently paused. Please contact Brahmastra Desk.'});
       return;
     }
+    // Backfill legacy clients with no planExpiry
+    if (!client.plan) {
+      client.plan = 'paid';
+    }
     client.lastSeenAt = new Date().toISOString();
     if (nameRaw && (!client.name || client.name === `Client ${client.id}`)) {
       client.name = nameRaw;
     }
     saveStore();
   } else {
+    if (mode === 'paid') {
+      res.status(403).json({
+        error: 'This mobile/email is not registered as a Paid Client yet. Switch to 3-Day Free Demo or contact Brahmastra Desk after payment.',
+      });
+      return;
+    }
     const newId = `BRH-${store.nextClientNumber}`;
     store.nextClientNumber += 1;
     client = {
@@ -755,6 +856,11 @@ app.post('/api/auth/client-login', (req: Request, res: Response) => {
       mobile,
       email,
       active: true,
+      plan: 'demo',
+      planExpiresAt: new Date(Date.now() + DEMO_DAYS * DAY_MS).toISOString(),
+      paymentStatus: 'none',
+      paymentRef: '',
+      paymentSubmittedAt: null,
       createdAt: new Date().toISOString(),
       lastSeenAt: new Date().toISOString(),
     };
@@ -768,12 +874,7 @@ app.post('/api/auth/client-login', (req: Request, res: Response) => {
   res.json({
     authenticated: true,
     role: 'client',
-    client: {
-      id: client.id,
-      name: client.name,
-      mobile: client.mobile,
-      email: client.email,
-    },
+    client: serializeClientProfile(client),
   });
 });
 
@@ -858,11 +959,25 @@ app.get('/api/calls', (req: Request, res: Response) => {
     return;
   }
 
+  if (session?.role === 'client' && session.clientId) {
+    const client = store.clients.find((c) => c.id === session.clientId);
+    if (client && isClientPlanExpired(client)) {
+      res.json({
+        blocks: sortedBlocks,
+        items: [],
+        summary: computeSummary(sortedItems),
+        accessExpired: true,
+      });
+      return;
+    }
+  }
+
   // Strictly clean client / guest response — never leaks deliveredClientIds, counts, or word "admin"
   res.json({
     blocks: sortedBlocks,
     items: sortedItems.map(sanitizeItemForClient),
     summary: computeSummary(sortedItems),
+    accessExpired: false,
   });
 });
 
@@ -997,18 +1112,35 @@ app.get('/api/desk/clients', requireAdmin, (_req: Request, res: Response) => {
   const clients = store.clients
     .slice()
     .sort((a, b) => a.id.localeCompare(b.id))
-    .map((c) => ({
-      ...c,
-      online: (clientSockets.get(c.id)?.size || 0) > 0,
-    }));
+    .map((c) => {
+      const prof = serializeClientProfile(c);
+      return {
+        ...c,
+        plan: prof.plan,
+        planExpiresAt: prof.planExpiresAt,
+        isExpired: prof.isExpired,
+        daysLeft: prof.daysLeft,
+        paymentStatus: prof.paymentStatus,
+        paymentRef: prof.paymentRef,
+        paymentSubmittedAt: c.paymentSubmittedAt || null,
+        online: (clientSockets.get(c.id)?.size || 0) > 0,
+      };
+    });
   res.json({clients, presence: getPresenceStats()});
 });
 
-// Add client manually
+// Add client manually (Admin can choose Demo 3d or Paid 30d)
 app.post('/api/desk/clients', requireAdmin, (req: Request, res: Response) => {
   const mobile = String(req.body?.mobile || '').replace(/\D/g, '').slice(-10);
   const email = String(req.body?.email || '').trim().toLowerCase();
   const name = String(req.body?.name || '').trim().slice(0, 80);
+  const plan: 'demo' | 'paid' = req.body?.plan === 'demo' ? 'demo' : 'paid';
+  const durationDays =
+    typeof req.body?.durationDays === 'number' && req.body.durationDays > 0 && req.body.durationDays <= 365
+      ? Math.round(req.body.durationDays)
+      : plan === 'demo'
+        ? DEMO_DAYS
+        : PAID_DAYS;
 
   if (!isValidIndianMobile(mobile)) {
     res.status(400).json({error: 'Enter a valid 10-digit Indian mobile number.'});
@@ -1031,29 +1163,40 @@ app.post('/api/desk/clients', requireAdmin, (req: Request, res: Response) => {
     mobile,
     email,
     active: true,
+    plan,
+    planExpiresAt: new Date(Date.now() + durationDays * DAY_MS).toISOString(),
+    paymentStatus: plan === 'paid' ? 'verified' : 'none',
+    paymentRef: '',
+    paymentSubmittedAt: null,
     createdAt: new Date().toISOString(),
     lastSeenAt: null,
   };
   store.clients.push(record);
   saveStore();
   broadcastPresenceToDesk();
+  const prof = serializeClientProfile(record);
   res.status(201).json({
-    client: {...record, online: false},
+    client: {
+      ...record,
+      isExpired: prof.isExpired,
+      daysLeft: prof.daysLeft,
+      online: false,
+    },
     presence: getPresenceStats(),
   });
 });
 
-// Toggle active/blocked
+// Toggle active/blocked, assign employee, or update Demo/Paid plan & expiry
 app.patch('/api/desk/clients/:id', requireAdmin, (req: Request, res: Response) => {
   const client = store.clients.find((c) => c.id === req.params.id);
   if (!client) {
     res.status(404).json({error: 'Client not found.'});
     return;
   }
+  let planChanged = false;
   if (typeof req.body?.active === 'boolean') {
     client.active = req.body.active;
     if (!client.active) {
-      // Revoke sessions for blocked client immediately
       store.sessions = store.sessions.filter((s) => s.clientId !== client.id);
       const set = clientSockets.get(client.id);
       if (set) {
@@ -1080,10 +1223,53 @@ app.patch('/api/desk/clients/:id', requireAdmin, (req: Request, res: Response) =
       client.assignedEmployeeId = empId;
     }
   }
+  if (req.body?.plan === 'demo' || req.body?.plan === 'paid') {
+    client.plan = req.body.plan;
+    const days =
+      typeof req.body?.durationDays === 'number' && req.body.durationDays > 0 && req.body.durationDays <= 365
+        ? Math.round(req.body.durationDays)
+        : req.body.plan === 'demo'
+          ? DEMO_DAYS
+          : PAID_DAYS;
+    client.planExpiresAt = new Date(Date.now() + days * DAY_MS).toISOString();
+    client.paymentStatus = req.body.plan === 'paid' ? 'verified' : 'none';
+    planChanged = true;
+  } else if (typeof req.body?.extendDays === 'number' && req.body.extendDays > 0 && req.body.extendDays <= 365) {
+    const baseMs =
+      client.planExpiresAt && Date.parse(client.planExpiresAt) > Date.now()
+        ? Date.parse(client.planExpiresAt)
+        : Date.now();
+    client.plan = 'paid';
+    client.planExpiresAt = new Date(baseMs + Math.round(req.body.extendDays) * DAY_MS).toISOString();
+    client.paymentStatus = 'verified';
+    planChanged = true;
+  }
+  if (
+    req.body?.paymentStatus === 'none' ||
+    req.body?.paymentStatus === 'pending' ||
+    req.body?.paymentStatus === 'verified'
+  ) {
+    client.paymentStatus = req.body.paymentStatus;
+    planChanged = true;
+  }
   saveStore();
   broadcastPresenceToDesk();
+  if (planChanged) {
+    emitClientPlanUpdate(client);
+  }
+  const prof = serializeClientProfile(client);
   res.json({
-    client: {...client, online: (clientSockets.get(client.id)?.size || 0) > 0},
+    client: {
+      ...client,
+      plan: prof.plan,
+      planExpiresAt: prof.planExpiresAt,
+      isExpired: prof.isExpired,
+      daysLeft: prof.daysLeft,
+      paymentStatus: prof.paymentStatus,
+      paymentRef: prof.paymentRef,
+      paymentSubmittedAt: client.paymentSubmittedAt || null,
+      online: (clientSockets.get(client.id)?.size || 0) > 0,
+    },
     presence: getPresenceStats(),
   });
 });
@@ -2055,13 +2241,141 @@ app.delete('/api/chat/messages/:id', (req: Request, res: Response) => {
   res.json({ok: true});
 });
 
+// --------------- Demo / Paid Plans & Payment QR Routes ---------------
+
+app.get('/api/payment/info', (_req: Request, res: Response) => {
+  const cfg = store.paymentConfig || createDefaultPaymentConfig();
+  res.json({
+    upiId: cfg.upiId,
+    payeeName: cfg.payeeName,
+    monthlyAmount: cfg.monthlyAmount,
+    planLabel: cfg.planLabel,
+    qrImageUrl: cfg.qrImageUrl,
+    note: cfg.note,
+    updatedAt: cfg.updatedAt,
+  });
+});
+
+app.get('/api/payment/qr/:filename', (req: Request, res: Response) => {
+  const filename = String(req.params.filename || '');
+  if (!/^qr_[a-f0-9]{20}\.(png|jpg|webp)$/i.test(filename)) {
+    res.status(400).json({error: 'Invalid QR filename.'});
+    return;
+  }
+  const uploadsRoot = path.resolve(UPLOADS_DIR);
+  const fullPath = path.resolve(uploadsRoot, filename);
+  if (!fullPath.startsWith(uploadsRoot + path.sep) || !fs.existsSync(fullPath)) {
+    res.status(404).json({error: 'QR code not found.'});
+    return;
+  }
+  const ext = path.extname(fullPath).toLowerCase();
+  const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+  res.setHeader('Content-Type', mime);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.sendFile(fullPath);
+});
+
+app.post('/api/payment/submit', (req: Request, res: Response) => {
+  const session = resolveSession(req);
+  if (!session || session.role !== 'client' || !session.clientId) {
+    res.status(401).json({error: 'Client sign-in required.'});
+    return;
+  }
+  const client = store.clients.find((c) => c.id === session.clientId);
+  if (!client || !client.active) {
+    res.status(403).json({error: 'Account inactive.'});
+    return;
+  }
+  const utr = String(req.body?.utr || '').trim().slice(0, 64);
+  client.paymentStatus = 'pending';
+  client.paymentRef = utr || 'Paid via QR (UTR pending)';
+  client.paymentSubmittedAt = new Date().toISOString();
+  saveStore();
+  emitPaymentPendingToDesk(client);
+  res.json({
+    ok: true,
+    client: serializeClientProfile(client),
+  });
+});
+
+app.put('/api/desk/payment-config', requireAdmin, (req: Request, res: Response) => {
+  const cfg = store.paymentConfig || createDefaultPaymentConfig();
+  if (typeof req.body?.upiId === 'string') {
+    cfg.upiId = req.body.upiId.trim().slice(0, 120);
+  }
+  if (typeof req.body?.payeeName === 'string') {
+    cfg.payeeName = req.body.payeeName.trim().slice(0, 80) || 'BRAHMASTRA Desk';
+  }
+  if (req.body?.monthlyAmount !== undefined) {
+    const amt = Number(req.body.monthlyAmount);
+    if (!Number.isFinite(amt) || amt < 1 || amt > 1000000) {
+      res.status(400).json({error: 'Enter a valid monthly amount between ₹1 and ₹10,00,000.'});
+      return;
+    }
+    cfg.monthlyAmount = Math.round(amt);
+  }
+  if (typeof req.body?.planLabel === 'string') {
+    cfg.planLabel = req.body.planLabel.trim().slice(0, 80) || 'Monthly Paid Plan (30 Days)';
+  }
+  if (typeof req.body?.note === 'string') {
+    cfg.note = req.body.note.trim().slice(0, 320);
+  }
+  if (req.body?.clearQr === true) {
+    cfg.qrImageUrl = '';
+  }
+  cfg.updatedAt = new Date().toISOString();
+  store.paymentConfig = cfg;
+  saveStore();
+  res.json({paymentConfig: cfg});
+});
+
+app.post('/api/desk/payment-qr', requireAdmin, (req: Request, res: Response) => {
+  const dataUrl = String(req.body?.dataUrl || '');
+  const match = dataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
+    res.status(400).json({error: 'Only PNG, JPG, or WEBP QR code images are supported.'});
+    return;
+  }
+  const buf = Buffer.from(match[2], 'base64');
+  if (buf.length === 0 || buf.length > MAX_UPLOAD_BYTES) {
+    res.status(400).json({error: 'QR image must be under 4 MB.'});
+    return;
+  }
+  const detected = detectImageExtension(buf);
+  if (!detected) {
+    res.status(400).json({error: 'Invalid image file contents.'});
+    return;
+  }
+  const safeName = `qr_${crypto.randomBytes(10).toString('hex')}.${detected.ext}`;
+  const uploadsRoot = path.resolve(UPLOADS_DIR);
+  fs.mkdirSync(uploadsRoot, {recursive: true});
+  const target = path.resolve(uploadsRoot, safeName);
+  if (!target.startsWith(uploadsRoot + path.sep)) {
+    res.status(400).json({error: 'Invalid upload destination.'});
+    return;
+  }
+  fs.writeFileSync(target, buf);
+  const cfg = store.paymentConfig || createDefaultPaymentConfig();
+  cfg.qrImageUrl = `/api/payment/qr/${safeName}`;
+  cfg.updatedAt = new Date().toISOString();
+  store.paymentConfig = cfg;
+  saveStore();
+  res.status(201).json({paymentConfig: cfg});
+});
+
 // --------------- Vite Dev / Static Prod ---------------
 
 async function start(): Promise<void> {
   if (!isProduction) {
     const {createServer: createViteServer} = await import('vite');
     const vite = await createViteServer({
-      server: {middlewareMode: true},
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        watch: null,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

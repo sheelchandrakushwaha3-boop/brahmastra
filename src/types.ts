@@ -11,16 +11,36 @@ export interface CallBlock {
   order: number;
 }
 
+export type ClientPlan = 'demo' | 'paid';
+export type PaymentStatus = 'none' | 'pending' | 'verified';
+
+export interface PaymentConfig {
+  upiId: string;
+  payeeName: string;
+  monthlyAmount: number;
+  planLabel: string;
+  qrImageUrl: string;
+  note: string;
+  updatedAt: string;
+}
+
 export interface ClientProfile {
   id: string;
   name: string;
   mobile: string;
   email: string;
+  plan?: ClientPlan;
+  planExpiresAt?: string | null;
+  isExpired?: boolean;
+  daysLeft?: number;
+  paymentStatus?: PaymentStatus;
+  paymentRef?: string;
 }
 
 export interface AdminClientRecord extends ClientProfile {
   active: boolean;
   assignedEmployeeId?: string | null;
+  paymentSubmittedAt?: string | null;
   createdAt: string;
   lastSeenAt: string | null;
   online: boolean;

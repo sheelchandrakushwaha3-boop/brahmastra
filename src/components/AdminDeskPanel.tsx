@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {
   Check,
   Copy,
@@ -6,9 +6,11 @@ import {
   MessageCircle,
   Megaphone,
   Plus,
+  QrCode,
   Send,
   Share2,
   Trash2,
+  Upload,
   UserCheck,
   UserCog,
   UserPlus,
@@ -23,7 +25,9 @@ import type {
   CallAction,
   CallBlock,
   CallSegment,
+  ClientPlan,
   FeedSummary,
+  PaymentConfig,
 } from '../types';
 import {QUICK_FILL_PRESETS} from '../data/marketData';
 import {apiRequest} from '../lib/api';
@@ -40,7 +44,7 @@ interface AdminDeskPanelProps {
   onBlocksChanged: () => Promise<void>;
 }
 
-type DeskSubTab = 'broadcast' | 'call' | 'blocks' | 'clients' | 'employees';
+type DeskSubTab = 'broadcast' | 'call' | 'blocks' | 'clients' | 'employees' | 'payments';
 
 export function AdminDeskPanel({
   blocks,
@@ -83,6 +87,7 @@ export function AdminDeskPanel({
   const [newClientName, setNewClientName] = useState('');
   const [newClientMobile, setNewClientMobile] = useState('');
   const [newClientEmail, setNewClientEmail] = useState('');
+  const [newClientPlan, setNewClientPlan] = useState<ClientPlan>('paid');
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Employee manager
@@ -91,8 +96,29 @@ export function AdminDeskPanel({
   const [empEmail, setEmpEmail] = useState('');
   const [empPassword, setEmpPassword] = useState('');
 
+  // Payment & QR manager
+  const [payCfg, setPayCfg] = useState<PaymentConfig>({
+    upiId: '',
+    payeeName: 'BRAHMASTRA Desk',
+    monthlyAmount: 999,
+    planLabel: 'Monthly Paid Plan (30 Days)',
+    qrImageUrl: '',
+    note: '',
+    updatedAt: '',
+  });
+  const [payBusy, setPayBusy] = useState(false);
+
+  useEffect(() => {
+    if (subTab !== 'payments') return;
+    apiRequest<PaymentConfig>('/api/payment/info')
+      .then((res) => setPayCfg(res))
+      .catch(() => {
+        // ignore
+      });
+  }, [subTab]);
+
   const shareUrl = typeof window !== 'undefined' ? window.location.origin : '';
-  const shareText = `Install BRAHMASTRA (Market Intelligence) on Android & iPhone:\n${shareUrl}\n\nOpen link → Tap "Install App" (Android) or Share → "Add to Home Screen" (iPhone). Log in with your 10-digit mobile & email.`;
+  const shareText = `BRAHMASTRA — Market Intelligence App\n${shareUrl}\n\n1. Link Chrome (Android) ya Safari (iPhone) me kholein\n2. "Install App" button par tap karke install karein\n3. "Demo (3 Days Free)" ya "Paid (30 Days)" choose karke Mobile + Email se login karein (No OTP)!`;
 
   const showToast = (type: 'ok' | 'err', text: string) => {
     setFeedback({type, text});
@@ -234,15 +260,111 @@ export function AdminDeskPanel({
           name: newClientName,
           mobile: newClientMobile,
           email: newClientEmail,
+          plan: newClientPlan,
         }),
       });
       setNewClientName('');
       setNewClientMobile('');
       setNewClientEmail('');
       await onRefreshClients();
-      showToast('ok', 'Client ID created and activated.');
+      showToast(
+        'ok',
+        `Client ID created (${newClientPlan === 'paid' ? '30-Day Paid' : '3-Day Demo'}).`
+      );
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Could not add client.');
+    }
+  };
+
+  const handleUpdateClientPlan = async (
+    c: AdminClientRecord,
+    payload: {plan?: ClientPlan; extendDays?: number; paymentStatus?: 'verified'}
+  ) => {
+    try {
+      await apiRequest(`/api/desk/clients/${c.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      await onRefreshClients();
+      showToast(
+        'ok',
+        payload.extendDays
+          ? `${c.id} extended +${payload.extendDays} days (Paid).`
+          : payload.plan === 'paid'
+            ? `${c.id} activated on 30-Day Paid Plan.`
+            : `${c.id} set to 3-Day Demo.`
+      );
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Could not update plan.');
+    }
+  };
+
+  const handleSavePaymentConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPayBusy(true);
+    try {
+      const res = await apiRequest<{paymentConfig: PaymentConfig}>('/api/desk/payment-config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          upiId: payCfg.upiId,
+          payeeName: payCfg.payeeName,
+          monthlyAmount: Number(payCfg.monthlyAmount),
+          planLabel: payCfg.planLabel,
+          note: payCfg.note,
+        }),
+      });
+      setPayCfg(res.paymentConfig);
+      showToast('ok', 'Payment QR details saved.');
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Could not save payment details.');
+    } finally {
+      setPayBusy(false);
+    }
+  };
+
+  const handleQrFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      showToast('err', 'Upload a PNG, JPG, or WEBP QR image.');
+      return;
+    }
+    if (file.size > 3.5 * 1024 * 1024) {
+      showToast('err', 'QR image must be under 3.5 MB.');
+      return;
+    }
+    setPayBusy(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Read failed'));
+        reader.readAsDataURL(file);
+      });
+      const res = await apiRequest<{paymentConfig: PaymentConfig}>('/api/desk/payment-qr', {
+        method: 'POST',
+        body: JSON.stringify({dataUrl}),
+      });
+      setPayCfg(res.paymentConfig);
+      showToast('ok', 'Payment QR image uploaded successfully.');
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'QR upload failed.');
+    } finally {
+      setPayBusy(false);
+    }
+  };
+
+  const handleClearQr = async () => {
+    try {
+      const res = await apiRequest<{paymentConfig: PaymentConfig}>('/api/desk/payment-config', {
+        method: 'PUT',
+        body: JSON.stringify({clearQr: true}),
+      });
+      setPayCfg(res.paymentConfig);
+      showToast('ok', 'QR image removed.');
+    } catch {
+      showToast('err', 'Could not remove QR image.');
     }
   };
 
@@ -370,6 +492,11 @@ export function AdminDeskPanel({
           {id: 'blocks' as const, label: 'Call Blocks', icon: FolderPlus},
           {id: 'clients' as const, label: `Clients (${clients.length})`, icon: Users},
           {id: 'employees' as const, label: `Employees (${employees.length})`, icon: UserCog},
+          {
+            id: 'payments' as const,
+            label: `Payments & QR${clients.filter((c) => c.paymentStatus === 'pending').length > 0 ? ` (${clients.filter((c) => c.paymentStatus === 'pending').length})` : ''}`,
+            icon: QrCode,
+          },
         ].map((t) => {
           const Icon = t.icon;
           const active = subTab === t.id;
@@ -710,8 +837,8 @@ export function AdminDeskPanel({
               </div>
             </div>
 
-            {/* Add client manually */}
-            <form onSubmit={handleAddClient} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+            {/* Add client manually (choose Demo 3d or Paid 30d) */}
+            <form onSubmit={handleAddClient} className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
               <input
                 type="text"
                 value={newClientName}
@@ -733,6 +860,15 @@ export function AdminDeskPanel({
                 placeholder="client@email.com"
                 className="min-h-[44px] px-3 rounded-xl bg-white/10 border border-white/15 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#FBBF24]"
               />
+              <select
+                value={newClientPlan}
+                onChange={(e) => setNewClientPlan(e.target.value as ClientPlan)}
+                aria-label="Client plan"
+                className="min-h-[44px] px-3 rounded-xl bg-white/10 border border-white/15 text-sm text-white focus:outline-none focus:border-[#FBBF24]"
+              >
+                <option value="paid" className="text-[#0F172A]">Paid (30 Days)</option>
+                <option value="demo" className="text-[#0F172A]">Demo (3 Days)</option>
+              </select>
               <button
                 type="submit"
                 className="min-h-[44px] px-4 rounded-xl bg-[#FBBF24] hover:bg-[#FCD34D] text-[#07142B] text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer"
@@ -775,8 +911,45 @@ export function AdminDeskPanel({
                       <p className="text-xs text-white/60 font-mono truncate">
                         +91 {c.mobile} · {c.email}
                       </p>
+                      <p className="text-[11px] font-semibold mt-0.5 flex flex-wrap items-center gap-x-2">
+                        <span
+                          className={
+                            c.isExpired
+                              ? 'text-[#FDA4AF]'
+                              : c.plan === 'paid'
+                                ? 'text-[#6EE7B7]'
+                                : 'text-[#FCD34D]'
+                          }
+                        >
+                          {c.plan === 'paid' ? 'Paid Plan' : 'Demo Plan'} ·{' '}
+                          {c.isExpired ? 'Expired (QR Shown)' : `${c.daysLeft ?? 0}d left`}
+                        </span>
+                        {c.paymentStatus === 'pending' && (
+                          <span className="text-[#FBBF24]">
+                            · Payment Pending{c.paymentRef ? ` (${c.paymentRef})` : ''}
+                          </span>
+                        )}
+                      </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        onClick={() => handleUpdateClientPlan(c, {extendDays: 30})}
+                        className="min-h-[38px] px-2.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold cursor-pointer"
+                        title="Activate or extend Paid Plan by 30 days"
+                      >
+                        {c.paymentStatus === 'pending'
+                          ? 'Approve 30d'
+                          : c.plan === 'paid'
+                            ? '+30d Paid'
+                            : 'Activate 30d'}
+                      </button>
+                      <button
+                        onClick={() => handleUpdateClientPlan(c, {plan: 'demo'})}
+                        className="min-h-[38px] px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-[#FCD34D] text-xs font-semibold cursor-pointer"
+                        title="Reset to 3-day Demo"
+                      >
+                        3d Demo
+                      </button>
                       <select
                         value={c.assignedEmployeeId || ''}
                         onChange={(e) => handleAssignEmployee(c.id, e.target.value)}
@@ -792,6 +965,17 @@ export function AdminDeskPanel({
                           </option>
                         ))}
                       </select>
+                      <a
+                        href={`https://wa.me/91${c.mobile}?text=${encodeURIComponent(
+                          `Namaste ${c.name},\n\nAapka BRAHMASTRA account ready hai (ID: ${c.id} · ${c.plan === 'paid' ? 'Paid 30-Day Plan' : '3-Day Free Demo'}).\n\nApp install aur start karne ke liye:\n1. Ye link Chrome (Android) ya Safari (iPhone) me kholein:\n${shareUrl}\n2. "Install App" par tap karke phone me install karein\n3. "${c.plan === 'paid' ? 'Paid (30 Days)' : 'Demo (3 Days Free)'}" tab me Mobile: ${c.mobile} aur Email: ${c.email} daal kar login karein (No OTP)\n\nLogin karte hi live trade calls & desk chat turant shuru ho jayega!`
+                        )}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={`Send invite to ${c.name} on WhatsApp`}
+                        className="min-h-[38px] px-2.5 rounded-xl bg-[#059669]/25 text-[#6EE7B7] hover:bg-[#059669]/35 text-xs font-semibold flex items-center gap-1"
+                      >
+                        <Share2 className="w-3.5 h-3.5" /> Invite
+                      </a>
                       <button
                         onClick={() => handleToggleClient(c)}
                         className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1 cursor-pointer ${
@@ -937,6 +1121,155 @@ export function AdminDeskPanel({
                 ))
               )}
             </div>
+          </div>
+        )}
+
+        {/* 6. Payments & QR Manager */}
+        {subTab === 'payments' && (
+          <div className="space-y-5">
+            {/* Pending Approvals */}
+            {clients.some((c) => c.paymentStatus === 'pending') && (
+              <div className="rounded-xl bg-[#FBBF24]/10 border border-[#FBBF24]/40 p-3.5 space-y-2.5">
+                <p className="text-xs font-bold text-[#FCD34D]">
+                  Pending Payment Confirmations
+                </p>
+                <div className="space-y-2">
+                  {clients
+                    .filter((c) => c.paymentStatus === 'pending')
+                    .map((c) => (
+                      <div
+                        key={c.id}
+                        className="flex flex-wrap items-center justify-between gap-2 bg-[#07142B]/70 rounded-xl p-3 border border-white/10"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-white font-mono">
+                            {c.id} · {c.name} (+91 {c.mobile})
+                          </p>
+                          <p className="text-[11px] text-[#FCD34D] truncate">
+                            Ref: {c.paymentRef || 'QR Paid'}
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => handleUpdateClientPlan(c, {extendDays: 30})}
+                          className="min-h-[36px] px-3.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold cursor-pointer"
+                        >
+                          Approve 30 Days
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+
+            {/* QR Image Upload */}
+            <div className="rounded-xl bg-white/5 border border-white/10 p-4 flex flex-col sm:flex-row items-center gap-4">
+              {payCfg.qrImageUrl ? (
+                <img
+                  src={payCfg.qrImageUrl}
+                  alt="Uploaded payment QR"
+                  className="w-28 h-28 rounded-xl bg-white object-contain border border-white/20 shrink-0"
+                />
+              ) : (
+                <div className="w-28 h-28 rounded-xl border-2 border-dashed border-white/25 flex flex-col items-center justify-center text-white/50 text-[11px] text-center px-2 shrink-0">
+                  <QrCode className="w-7 h-7 mb-1" />
+                  No QR uploaded
+                </div>
+              )}
+              <div className="space-y-2 text-center sm:text-left">
+                <p className="text-sm font-bold text-white">
+                  Auto Payment QR Image
+                </p>
+                <p className="text-xs text-white/65">
+                  Shown automatically to Demo clients after 3 days (and expired monthly clients) so they can scan, pay, and continue.
+                </p>
+                <div className="flex flex-wrap justify-center sm:justify-start gap-2">
+                  <label className="min-h-[40px] px-3.5 rounded-xl bg-[#FBBF24] hover:bg-[#FCD34D] text-[#07142B] text-xs font-bold flex items-center gap-1.5 cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    Upload QR (PNG/JPG)
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handleQrFileChange}
+                      className="sr-only"
+                    />
+                  </label>
+                  {payCfg.qrImageUrl && (
+                    <button
+                      type="button"
+                      onClick={handleClearQr}
+                      className="min-h-[40px] px-3 rounded-xl bg-white/10 hover:bg-[#E11D48]/30 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      Remove QR
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* UPI Details & Pricing Form */}
+            <form onSubmit={handleSavePaymentConfig} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-white/70 mb-1">UPI ID</label>
+                  <input
+                    type="text"
+                    value={payCfg.upiId}
+                    onChange={(e) => setPayCfg((p) => ({...p, upiId: e.target.value}))}
+                    placeholder="yourname@upi"
+                    className="w-full min-h-[44px] px-3 rounded-xl bg-white/10 border border-white/15 font-mono text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#FBBF24]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-white/70 mb-1">Monthly Amount (₹)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={payCfg.monthlyAmount}
+                    onChange={(e) =>
+                      setPayCfg((p) => ({...p, monthlyAmount: Number(e.target.value) || 0}))
+                    }
+                    className="w-full min-h-[44px] px-3 rounded-xl bg-white/10 border border-white/15 font-mono text-sm text-white focus:outline-none focus:border-[#FBBF24]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-white/70 mb-1">Payee Name</label>
+                  <input
+                    type="text"
+                    value={payCfg.payeeName}
+                    onChange={(e) => setPayCfg((p) => ({...p, payeeName: e.target.value}))}
+                    placeholder="BRAHMASTRA Desk"
+                    className="w-full min-h-[44px] px-3 rounded-xl bg-white/10 border border-white/15 text-sm text-white focus:outline-none focus:border-[#FBBF24]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-white/70 mb-1">Plan Label</label>
+                  <input
+                    type="text"
+                    value={payCfg.planLabel}
+                    onChange={(e) => setPayCfg((p) => ({...p, planLabel: e.target.value}))}
+                    placeholder="Monthly Paid Plan (30 Days)"
+                    className="w-full min-h-[44px] px-3 rounded-xl bg-white/10 border border-white/15 text-sm text-white focus:outline-none focus:border-[#FBBF24]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs text-white/70 mb-1">Payment Note for Clients</label>
+                <textarea
+                  rows={2}
+                  value={payCfg.note}
+                  onChange={(e) => setPayCfg((p) => ({...p, note: e.target.value}))}
+                  placeholder="Instructions shown under the QR code..."
+                  className="w-full px-3 py-2.5 rounded-xl bg-white/10 border border-white/15 text-sm text-white placeholder:text-white/40 focus:outline-none focus:border-[#FBBF24]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={payBusy}
+                className="min-h-[44px] px-5 rounded-xl bg-[#FBBF24] hover:bg-[#FCD34D] text-[#07142B] text-sm font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {payBusy ? 'Saving…' : 'Save Payment & QR Settings'}
+              </button>
+            </form>
           </div>
         )}
       </div>

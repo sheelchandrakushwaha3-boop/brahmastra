@@ -14,20 +14,34 @@ import {apiRequest} from '../lib/api';
 import {formatINR} from '../lib/audio';
 import {Sparkline} from './Sparkline';
 
-// ---- Client Login Modal (10-digit Mobile + Email, NO OTP) ----
+// ---- Client Login Modal (Two Separate Windows: 3-Day Demo & Paid 30-Day Client, NO OTP) ----
 
 interface ClientLoginModalProps {
   open: boolean;
+  initialMode?: 'demo' | 'paid';
   onClose: () => void;
   onSuccess: (client: ClientProfile) => void;
 }
 
-export function ClientLoginModal({open, onClose, onSuccess}: ClientLoginModalProps) {
+export function ClientLoginModal({
+  open,
+  initialMode = 'demo',
+  onClose,
+  onSuccess,
+}: ClientLoginModalProps) {
+  const [mode, setMode] = useState<'demo' | 'paid'>(initialMode);
   const [mobile, setMobile] = useState('');
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setMode(initialMode);
+      setError('');
+    }
+  }, [open, initialMode]);
 
   if (!open) return null;
 
@@ -51,6 +65,7 @@ export function ClientLoginModal({open, onClose, onSuccess}: ClientLoginModalPro
           mobile: digits,
           email: email.trim().toLowerCase(),
           name: name.trim(),
+          mode,
         }),
       });
       setMobile('');
@@ -68,7 +83,7 @@ export function ClientLoginModal({open, onClose, onSuccess}: ClientLoginModalPro
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#07142B]/70 backdrop-blur-sm p-0 sm:p-4">
       <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl animate-sheet-up">
         <div
-          className="relative px-6 pt-6 pb-5 text-white"
+          className="relative px-6 pt-5 pb-4 text-white"
           style={{
             backgroundColor: '#07142B',
             backgroundImage: `linear-gradient(180deg, rgba(7,20,43,0.78), rgba(7,20,43,0.96)), url(${HERO_BG_SRC})`,
@@ -87,17 +102,51 @@ export function ClientLoginModal({open, onClose, onSuccess}: ClientLoginModalPro
             src={LOGO_SRC}
             alt="BRAHMASTRA logo"
             referrerPolicy="no-referrer"
-            className="w-12 h-12 rounded-xl border border-[#FBBF24]/60 object-cover"
+            className="w-11 h-11 rounded-xl border border-[#FBBF24]/60 object-cover"
           />
-          <h2 className="font-display text-xl font-bold mt-3">
-            Client Sign In
+          <h2 className="font-display text-xl font-bold mt-2.5">
+            {mode === 'demo' ? '3-Day Free Demo Access' : 'Paid Client Sign In'}
           </h2>
-          <p className="text-sm text-white/75 mt-1">
-            Instant access with your mobile &amp; email. No OTP required. Your session stays active for 30 days.
+          <p className="text-xs text-white/75 mt-1 leading-relaxed">
+            {mode === 'demo'
+              ? 'Try BRAHMASTRA free for 3 days with just Mobile & Email (No OTP). After 3 days, Payment QR opens automatically to continue.'
+              : 'Registered monthly clients (30-day active plan). Enter your registered Mobile & Email — No OTP required.'}
           </p>
+
+          {/* Two Separate Window Tabs */}
+          <div className="grid grid-cols-2 gap-1.5 p-1 bg-white/10 rounded-xl mt-3.5 border border-white/10">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('demo');
+                setError('');
+              }}
+              className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                mode === 'demo'
+                  ? 'bg-[#FBBF24] text-[#07142B]'
+                  : 'text-white/80 hover:text-white'
+              }`}
+            >
+              Demo (3 Days Free)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('paid');
+                setError('');
+              }}
+              className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                mode === 'paid'
+                  ? 'bg-[#059669] text-white'
+                  : 'text-white/80 hover:text-white'
+              }`}
+            >
+              Paid (30 Days)
+            </button>
+          </div>
         </div>
 
-        <form onSubmit={submit} className="p-6 space-y-3.5">
+        <form onSubmit={submit} className="p-5 sm:p-6 space-y-3.5">
           {error && (
             <div className="p-3 rounded-xl bg-[#E11D48]/10 border border-[#E11D48]/25 text-xs font-semibold text-[#BE123C]">
               {error}
@@ -139,29 +188,41 @@ export function ClientLoginModal({open, onClose, onSuccess}: ClientLoginModalPro
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-              Full Name (Optional)
-            </label>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Your name"
-              className="w-full min-h-[46px] px-3.5 rounded-xl border border-[#E2E8F0] bg-[#F4F6FA] focus:bg-white text-sm text-[#0F172A] focus:outline-none focus:border-[#155EEF] focus:ring-2 focus:ring-[#155EEF]/20"
-            />
-          </div>
+          {mode === 'demo' && (
+            <div>
+              <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                Full Name (Optional)
+              </label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Your name"
+                className="w-full min-h-[46px] px-3.5 rounded-xl border border-[#E2E8F0] bg-[#F4F6FA] focus:bg-white text-sm text-[#0F172A] focus:outline-none focus:border-[#155EEF] focus:ring-2 focus:ring-[#155EEF]/20"
+              />
+            </div>
+          )}
 
           <button
             type="submit"
             disabled={busy}
-            className="w-full min-h-[48px] mt-1 rounded-xl bg-[#155EEF] hover:bg-[#1049BE] text-white text-sm font-bold transition-colors disabled:opacity-50 cursor-pointer"
+            className={`w-full min-h-[48px] mt-1 rounded-xl text-white text-sm font-bold transition-colors disabled:opacity-50 cursor-pointer ${
+              mode === 'demo'
+                ? 'bg-[#155EEF] hover:bg-[#1049BE]'
+                : 'bg-[#059669] hover:bg-[#047857]'
+            }`}
           >
-            {busy ? 'Signing In…' : 'Continue to BRAHMASTRA'}
+            {busy
+              ? 'Signing In…'
+              : mode === 'demo'
+                ? 'Start 3-Day Free Demo'
+                : 'Sign In to Paid Account'}
           </button>
 
           <p className="text-[11px] text-[#64748B] text-center">
-            First-time accounts receive an instant ID (BRH-1001, BRH-1002…).
+            {mode === 'demo'
+              ? 'No OTP required · Instant ID (BRH-1001…) · Auto Payment QR after 3 days.'
+              : 'Registered monthly clients stay signed in for 30 days (No OTP).'}
           </p>
         </form>
       </div>
@@ -608,17 +669,39 @@ export function StockDetailModal({
 interface InstallGuideModalProps {
   open: boolean;
   onClose: () => void;
+  isInstallable?: boolean;
+  isIOS?: boolean;
+  onNativeInstall?: () => void;
 }
 
-export function InstallGuideModal({open, onClose}: InstallGuideModalProps) {
+export function InstallGuideModal({
+  open,
+  onClose,
+  isInstallable,
+  isIOS,
+  onNativeInstall,
+}: InstallGuideModalProps) {
+  const [copiedLink, setCopiedLink] = useState(false);
+
   if (!open) return null;
+
+  const copyCurrentUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.origin);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#07142B]/70 backdrop-blur-sm p-0 sm:p-4">
       <div className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl animate-sheet-up">
         <div className="bg-[#07142B] px-6 py-5 text-white flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Smartphone className="w-5 h-5 text-[#FBBF24]" />
-            <h2 className="font-display text-lg font-bold">Install on Android &amp; iPhone</h2>
+            <h2 className="font-display text-lg font-bold">Install BRAHMASTRA App</h2>
           </div>
           <button
             onClick={onClose}
@@ -628,36 +711,58 @@ export function InstallGuideModal({open, onClose}: InstallGuideModalProps) {
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-6 space-y-5">
-          <div className="space-y-1.5">
+        <div className="p-6 space-y-4">
+          {isInstallable && onNativeInstall && (
+            <button
+              onClick={() => {
+                onNativeInstall();
+                onClose();
+              }}
+              className="w-full min-h-[48px] rounded-xl bg-[#FBBF24] hover:bg-[#FCD34D] text-[#07142B] text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            >
+              <Smartphone className="w-4 h-4" />
+              Install Now (1-Tap)
+            </button>
+          )}
+
+          <div className={`space-y-1.5 ${isIOS ? 'opacity-75' : ''}`}>
             <h3 className="font-display text-sm font-bold text-[#0F3D8A]">
               Android (Chrome Browser)
             </h3>
             <ol className="text-sm text-[#0F172A]/85 space-y-1 list-decimal list-inside">
-              <li>Open this BRAHMASTRA link in Google Chrome.</li>
-              <li>Tap the menu icon (three dots) in the top-right corner.</li>
-              <li>Select <strong>Install app</strong> or <strong>Add to Home screen</strong>.</li>
-              <li>Launch directly from your home screen in full-screen app mode.</li>
+              <li>Open this link in <strong>Google Chrome</strong>.</li>
+              <li>Tap the <strong>3 dots (⋮)</strong> menu in the top-right corner.</li>
+              <li>Tap <strong>Install app</strong> (or <strong>Add to Home screen</strong>).</li>
+              <li>Confirm <strong>Install</strong> — app icon appears on your home screen.</li>
             </ol>
           </div>
-          <div className="pt-4 border-t border-[#E2E8F0] space-y-1.5">
+
+          <div className="pt-3 border-t border-[#E2E8F0] space-y-1.5">
             <h3 className="font-display text-sm font-bold text-[#0F3D8A] flex items-center gap-1.5">
               iPhone / iPad (Safari Browser)
               <Share className="w-3.5 h-3.5" />
             </h3>
             <ol className="text-sm text-[#0F172A]/85 space-y-1 list-decimal list-inside">
-              <li>Open this BRAHMASTRA link in Safari.</li>
-              <li>Tap the <strong>Share</strong> button at the bottom toolbar.</li>
-              <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
-              <li>Tap <strong>Add</strong> — your permanent login stays signed in.</li>
+              <li>Open this link in <strong>Safari</strong>.</li>
+              <li>Tap the <strong>Share (□↑)</strong> button at the bottom.</li>
+              <li>Tap <strong>Add to Home Screen</strong> → <strong>Add</strong>.</li>
             </ol>
           </div>
-          <button
-            onClick={onClose}
-            className="w-full min-h-[46px] rounded-xl bg-[#0F3D8A] hover:bg-[#0A2C66] text-white text-sm font-bold cursor-pointer"
-          >
-            Got It
-          </button>
+
+          <div className="pt-2 flex gap-2.5">
+            <button
+              onClick={copyCurrentUrl}
+              className="flex-1 min-h-[44px] rounded-xl border border-[#E2E8F0] bg-[#F4F6FA] hover:bg-[#E2E8F0] text-[#0F172A] text-sm font-semibold cursor-pointer transition-colors"
+            >
+              {copiedLink ? 'Link Copied!' : 'Copy App Link'}
+            </button>
+            <button
+              onClick={onClose}
+              className="flex-1 min-h-[44px] rounded-xl bg-[#0F3D8A] hover:bg-[#0A2C66] text-white text-sm font-bold cursor-pointer transition-colors"
+            >
+              Got It
+            </button>
+          </div>
         </div>
       </div>
     </div>

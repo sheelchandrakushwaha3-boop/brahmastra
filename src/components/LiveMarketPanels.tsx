@@ -1,6 +1,9 @@
 import {useCallback, useEffect, useState} from 'react';
 import {
   AlertCircle,
+  Check,
+  ChevronRight,
+  Copy,
   ExternalLink,
   RefreshCw,
   Search,
@@ -353,11 +356,18 @@ export function LiveFiiDiiCard() {
 
 // ---- 3. Zee Business & CNBC Awaaz Reported Stock Calls ----
 
-export function LiveTvCallsSection() {
+interface LiveTvCallsSectionProps {
+  compact?: boolean;
+  onViewAll?: () => void;
+}
+
+export function LiveTvCallsSection({compact = false, onViewAll}: LiveTvCallsSectionProps) {
   const [channel, setChannel] = useState<'all' | 'zee' | 'cnbc'>('all');
   const [data, setData] = useState<LiveTvCallsResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [autoLive, setAutoLive] = useState(true);
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
 
   const fetchCalls = useCallback(async (ch: 'all' | 'zee' | 'cnbc', refresh = false) => {
     setError('');
@@ -378,6 +388,33 @@ export function LiveTvCallsSection() {
     fetchCalls(channel, false);
   }, [channel, fetchCalls]);
 
+  // Auto-refresh every 2 minutes while visible
+  useEffect(() => {
+    if (!autoLive || compact) return;
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchCalls(channel, true);
+      }
+    }, 120_000);
+    return () => window.clearInterval(id);
+  }, [autoLive, compact, channel, fetchCalls]);
+
+  const copyTvCall = async (
+    item: LiveTvCallsResult['items'][number],
+    idx: number
+  ) => {
+    const text = `${item.channel} — ${item.action} ${item.symbol}\nTarget: ${item.target}\nStop Loss: ${item.stopLoss}\nAnalyst: ${item.analyst}\nTimeframe: ${item.timeframe}${item.note ? `\nNote: ${item.note}` : ''}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedIdx(idx);
+      setTimeout(() => setCopiedIdx((curr) => (curr === idx ? null : curr)), 1800);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  };
+
+  const visibleItems = data ? (compact ? data.items.slice(0, 4) : data.items) : [];
+
   return (
     <section className="space-y-4">
       <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
@@ -387,21 +424,21 @@ export function LiveTvCallsSection() {
             Zee Business &amp; CNBC Awaaz Calls
           </h2>
           <p className="text-xs text-[#64748B] mt-0.5">
-            Latest publicly reported Buy / Sell stock recommendations with source links.
+            Latest publicly reported Buy / Sell stock calls &amp; share info with source links.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex gap-1 p-1 bg-[#F4F6FA] rounded-xl border border-[#E2E8F0]">
             {([
-              {id: 'all', label: 'All Channels'},
+              {id: 'all', label: 'All'},
               {id: 'zee', label: 'Zee Business'},
               {id: 'cnbc', label: 'CNBC Awaaz'},
             ] as const).map((c) => (
               <button
                 key={c.id}
                 onClick={() => setChannel(c.id)}
-                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                className={`min-h-[34px] px-2.5 sm:px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                   channel === c.id
                     ? 'bg-[#0F3D8A] text-white'
                     : 'text-[#64748B] hover:text-[#0F172A]'
@@ -412,14 +449,36 @@ export function LiveTvCallsSection() {
             ))}
           </div>
 
+          {!compact && (
+            <button
+              onClick={() => setAutoLive((v) => !v)}
+              className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                autoLive
+                  ? 'bg-[#059669]/10 border-[#059669]/30 text-[#047857]'
+                  : 'bg-white border-[#E2E8F0] text-[#64748B]'
+              }`}
+            >
+              {autoLive ? 'Auto-Live: On' : 'Auto-Live: Off'}
+            </button>
+          )}
+
           <button
             onClick={() => fetchCalls(channel, true)}
             disabled={loading}
-            className="min-h-[40px] px-3.5 rounded-xl bg-[#155EEF] hover:bg-[#1049BE] text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            className="min-h-[38px] px-3 rounded-xl bg-[#155EEF] hover:bg-[#1049BE] text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </button>
+
+          {compact && onViewAll && (
+            <button
+              onClick={onViewAll}
+              className="min-h-[38px] px-2.5 rounded-xl text-xs font-semibold text-[#155EEF] flex items-center gap-0.5 cursor-pointer hover:bg-[#155EEF]/10"
+            >
+              View all <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -438,9 +497,9 @@ export function LiveTvCallsSection() {
 
       {data && (
         <div className="space-y-3">
-          {data.items.length > 0 ? (
+          {visibleItems.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {data.items.map((item, idx) => {
+              {visibleItems.map((item, idx) => {
                 const isBuy = item.action === 'BUY';
                 const isSell = item.action === 'SELL';
                 return (
@@ -467,10 +526,26 @@ export function LiveTvCallsSection() {
                           </span>
                           <span className="truncate">{item.symbol}</span>
                         </h3>
+                        {item.analyst && (
+                          <p className="text-[11px] text-[#64748B] truncate mt-0.5">
+                            {item.analyst}
+                          </p>
+                        )}
                       </div>
-                      <span className="text-[11px] text-[#64748B] shrink-0 max-w-[120px] truncate text-right">
-                        {item.analyst}
-                      </span>
+                      <button
+                        onClick={() => copyTvCall(item, idx)}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-[#F4F6FA] hover:bg-[#E2E8F0] text-[11px] font-semibold text-[#0F172A] flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        {copiedIdx === idx ? (
+                          <>
+                            <Check className="w-3 h-3 text-[#059669]" /> Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" /> Copy
+                          </>
+                        )}
+                      </button>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 font-mono tabular-nums">

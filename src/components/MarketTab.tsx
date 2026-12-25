@@ -253,6 +253,9 @@ export function MarketTab({
             </div>
           </section>
 
+          {/* Live Zee Business & CNBC Awaaz Calls Preview */}
+          <LiveTvCallsSection compact onViewAll={() => setSection('tv-calls')} />
+
           {/* Compact Market Insights Strip */}
           <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5 space-y-3">

@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Copy,
   LogOut,
+  QrCode,
   Search,
   Trash2,
   Volume2,
@@ -25,6 +26,7 @@ import type {
 import {formatINR, formatTimeAgo} from '../lib/audio';
 import {apiRequest} from '../lib/api';
 import {AdminDeskPanel} from './AdminDeskPanel';
+import {LiveTvCallsSection} from './LiveMarketPanels';
 
 interface CallsTabProps {
   session: SessionState;
@@ -39,7 +41,8 @@ interface CallsTabProps {
   pushPermission: NotificationPermission | 'unsupported';
   onRequestPush: () => void;
   onLogout: () => void;
-  onOpenClientLogin: () => void;
+  onOpenClientLogin: (mode?: 'demo' | 'paid') => void;
+  onOpenPaymentQr: () => void;
   onOpenChat: () => void;
   onRefreshClients: () => Promise<void>;
   onRefreshEmployees: () => Promise<void>;
@@ -49,7 +52,7 @@ interface CallsTabProps {
   onItemDeleted: (id: string, summary?: FeedSummary) => void;
 }
 
-type KindFilter = 'all' | 'call' | 'message';
+type KindFilter = 'all' | 'call' | 'message' | 'tv';
 type StatusFilter = 'All' | CallStatus;
 
 export function CallsTab({
@@ -66,6 +69,7 @@ export function CallsTab({
   onRequestPush,
   onLogout,
   onOpenClientLogin,
+  onOpenPaymentQr,
   onOpenChat,
   onRefreshClients,
   onRefreshEmployees,
@@ -171,22 +175,68 @@ export function CallsTab({
         />
       )}
 
-      {/* Client / Guest Sign-in Prompt Banner (strictly NO admin wording) */}
+      {/* Two Separate Client Access Windows (strictly NO admin wording) */}
       {session.role === 'guest' && (
-        <section className="bg-[#07142B] text-white rounded-2xl p-4 sm:p-5 border border-[#FBBF24]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-base font-bold text-white">
-              Sign in for Live Trade Alerts
-            </h2>
-            <p className="text-sm text-white/75 mt-0.5">
-              Instant access with your 10-digit mobile number and email. No OTP required.
+        <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="bg-[#07142B] text-white rounded-2xl p-4 sm:p-5 border border-[#FBBF24]/40 flex flex-col justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-bold tracking-wide text-[#FCD34D]">
+                WINDOW 1 · FREE TRIAL
+              </p>
+              <h2 className="font-display text-base font-bold text-white mt-1">
+                3-Day Free Demo Access
+              </h2>
+              <p className="text-xs text-white/75 mt-1 leading-relaxed">
+                Start instantly with Mobile &amp; Email (No OTP). Active for 3 days — after that, Payment QR opens automatically to continue.
+              </p>
+            </div>
+            <button
+              onClick={() => onOpenClientLogin('demo')}
+              className="w-full min-h-[44px] px-4 rounded-xl bg-[#FBBF24] hover:bg-[#FCD34D] text-[#07142B] text-sm font-bold cursor-pointer transition-colors"
+            >
+              Start 3-Day Free Demo
+            </button>
+          </div>
+
+          <div className="bg-white rounded-2xl p-4 sm:p-5 border-2 border-[#059669]/35 flex flex-col justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-bold tracking-wide text-[#047857]">
+                WINDOW 2 · REGISTERED CLIENT
+              </p>
+              <h2 className="font-display text-base font-bold text-[#0F172A] mt-1">
+                Paid Monthly Plan (30 Days)
+              </h2>
+              <p className="text-xs text-[#64748B] mt-1 leading-relaxed">
+                Already a registered paid client? Sign in with your registered Mobile &amp; Email (No OTP) for full 30-day active access.
+              </p>
+            </div>
+            <button
+              onClick={() => onOpenClientLogin('paid')}
+              className="w-full min-h-[44px] px-4 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-sm font-bold cursor-pointer transition-colors"
+            >
+              Paid Client Sign In
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* Demo Countdown / Upgrade Banner (shown only to active Demo clients) */}
+      {session.role === 'client' && session.client && session.client.plan === 'demo' && !session.client.isExpired && (
+        <section className="bg-[#07142B] text-white rounded-2xl px-4 py-3.5 border border-[#FBBF24]/50 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-[#FCD34D]">
+              3-Day Free Demo Active · {session.client.daysLeft ?? 0} day{(session.client.daysLeft ?? 0) === 1 ? '' : 's'} remaining
+            </p>
+            <p className="text-xs text-white/75 mt-0.5">
+              Upgrade anytime via Payment QR for uninterrupted 30-day access.
             </p>
           </div>
           <button
-            onClick={onOpenClientLogin}
-            className="min-h-[44px] px-5 rounded-xl bg-[#FBBF24] hover:bg-[#FCD34D] text-[#07142B] text-sm font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            onClick={onOpenPaymentQr}
+            className="min-h-[40px] px-3.5 rounded-xl bg-[#FBBF24] hover:bg-[#FCD34D] text-[#07142B] text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
           >
-            Client Login
+            <QrCode className="w-3.5 h-3.5" />
+            Upgrade / Pay QR
           </button>
         </section>
       )}
@@ -199,7 +249,16 @@ export function CallsTab({
           </h2>
           {session.role === 'client' && session.client && (
             <p className="text-xs text-[#64748B] font-mono tabular-nums mt-0.5">
-              Signed in as {session.client.id} · {session.client.name}
+              {session.client.id} · {session.client.name}{' '}
+              <span
+                className={
+                  session.client.plan === 'paid' && !session.client.isExpired
+                    ? 'text-[#047857] font-sans font-semibold'
+                    : 'text-[#B45309] font-sans font-semibold'
+                }
+              >
+                · {session.client.plan === 'paid' ? 'Paid Plan' : 'Demo'} ({session.client.daysLeft ?? 0}d left)
+              </span>
             </p>
           )}
           {session.role === 'employee' && session.employee && (
@@ -314,11 +373,12 @@ export function CallsTab({
 
       {/* Feed Filters & Search */}
       <div className="flex flex-col sm:flex-row gap-2.5">
-        <div className="flex gap-1 p-1 bg-white border border-[#E2E8F0] rounded-xl shrink-0">
+        <div className="flex gap-1 p-1 bg-white border border-[#E2E8F0] rounded-xl shrink-0 overflow-x-auto no-scrollbar">
           {([
             {id: 'all', label: 'All Feed'},
             {id: 'call', label: 'Calls'},
             {id: 'message', label: 'Info'},
+            {id: 'tv', label: 'Zee & CNBC'},
           ] as const).map((k) => (
             <button
               key={k.id}
@@ -334,20 +394,22 @@ export function CallsTab({
           ))}
         </div>
 
-        <div className="flex-1 relative">
-          <Search className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search symbol, strike, or note…"
-            className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-white border border-[#E2E8F0] text-sm text-[#0F172A] placeholder:text-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#155EEF]/25 focus:border-[#155EEF]"
-          />
-        </div>
+        {kindFilter !== 'tv' && (
+          <div className="flex-1 relative">
+            <Search className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search symbol, strike, or note…"
+              className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-white border border-[#E2E8F0] text-sm text-[#0F172A] placeholder:text-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#155EEF]/25 focus:border-[#155EEF]"
+            />
+          </div>
+        )}
       </div>
 
       {/* Status Filter Strip */}
-      {kindFilter !== 'message' && (
+      {kindFilter !== 'message' && kindFilter !== 'tv' && (
         <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1 -mx-1 px-1">
           {(['All', 'Active', 'Target Hit', 'SL Hit', 'Closed'] as StatusFilter[]).map((st) => (
             <button
@@ -365,7 +427,11 @@ export function CallsTab({
         </div>
       )}
 
-      {/* Feed Cards */}
+      {/* Live Zee Business & CNBC Awaaz TV Calls */}
+      {kindFilter === 'tv' ? (
+        <LiveTvCallsSection />
+      ) : (
+      /* Feed Cards */
       <div className="space-y-3.5">
         {filtered.length === 0 ? (
           <div className="bg-white border border-[#E2E8F0] rounded-2xl p-8 text-center">
@@ -602,6 +668,7 @@ export function CallsTab({
           })
         )}
       </div>
+      )}
 
       {/* Persistent Compliance Footer Note */}
       <p className="text-xs text-[#64748B] text-center leading-relaxed pt-2">

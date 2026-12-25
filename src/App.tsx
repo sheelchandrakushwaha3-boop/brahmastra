@@ -3,6 +3,7 @@ import {
   Bell,
   Bookmark,
   Bot,
+  Download,
   IndianRupee,
   Layers,
   Menu,
@@ -40,6 +41,7 @@ import {WatchTab} from './components/WatchTab';
 import {MfTab} from './components/MfTab';
 import {MenuTab} from './components/MenuTab';
 import {ChatDrawer} from './components/ChatDrawer';
+import {PaymentQrModal} from './components/PaymentQrModal';
 import {
   ClientLoginModal,
   DeskLoginModal,
@@ -125,10 +127,19 @@ export default function App() {
 
   // Modals & Popovers
   const [showClientLogin, setShowClientLogin] = useState(false);
+  const [loginMode, setLoginMode] = useState<'demo' | 'paid'>('demo');
+  const [showPaymentQr, setShowPaymentQr] = useState(false);
   const [showDeskLogin, setShowDeskLogin] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [showRupee, setShowRupee] = useState(false);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
+  const [installDismissed, setInstallDismissed] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('brh_install_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [selectedStock, setSelectedStock] = useState<StockItem | null>(null);
   const [liveQuoteQuery, setLiveQuoteQuery] = useState('');
   const [toast, setToast] = useState<ToastAlert | null>(null);
@@ -460,10 +471,55 @@ export default function App() {
       }
     });
 
+    es.addEventListener('client:plan_updated', (evt) => {
+      if (roleRef.current !== 'client') return;
+      try {
+        const updated = JSON.parse((evt as MessageEvent).data) as ClientProfile;
+        setSession((prev) =>
+          prev.role === 'client' ? {...prev, client: updated} : prev
+        );
+        if (!updated.isExpired) {
+          setShowPaymentQr(false);
+          refreshFeed();
+          setToast({
+            id: `plan_${Date.now()}`,
+            label: updated.plan === 'paid' ? 'Paid Plan Activated' : 'Plan Updated',
+            title: `${updated.plan === 'paid' ? '30-Day Monthly Plan' : '3-Day Demo'} · ${updated.daysLeft ?? 0} days active`,
+            actionLabel: 'View Calls',
+          });
+          if (soundRef.current) playAlertChime('status');
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('payment:pending', (evt) => {
+      if (roleRef.current !== 'admin') return;
+      try {
+        const info = JSON.parse((evt as MessageEvent).data) as {
+          clientId: string;
+          name: string;
+          paymentRef: string;
+        };
+        refreshClients();
+        setToast({
+          id: `pay_${info.clientId}_${Date.now()}`,
+          label: 'Payment Confirmation',
+          title: `${info.clientId} · ${info.name}${info.paymentRef ? ` (${info.paymentRef})` : ''}`,
+          actionLabel: 'View Call',
+        });
+        if (soundRef.current) playAlertChime('message');
+      } catch {
+        // ignore
+      }
+    });
+
     es.addEventListener('session:revoked', () => {
       setSession({authenticated: false, role: 'guest'});
       roleRef.current = 'guest';
       setShowChat(false);
+      setShowPaymentQr(false);
       setChatUnread(0);
       setClients([]);
       setEmployees([]);
@@ -539,6 +595,23 @@ export default function App() {
     setWatchlist((prev) =>
       prev.includes(symbol) ? prev.filter((s) => s !== symbol) : [...prev, symbol]
     );
+  };
+
+  const handleInstallClick = async () => {
+    if (isInstallable) {
+      const ok = await install();
+      if (ok) return;
+    }
+    setShowInstallGuide(true);
+  };
+
+  const dismissInstallBanner = () => {
+    setInstallDismissed(true);
+    try {
+      sessionStorage.setItem('brh_install_dismissed', '1');
+    } catch {
+      // ignore
+    }
   };
 
   const nifty = INDICES[0];
@@ -678,6 +751,18 @@ export default function App() {
               )}
             </div>
 
+            {!isInstalled && (
+              <button
+                onClick={handleInstallClick}
+                aria-label="Install app"
+                title="Install BRAHMASTRA App"
+                className="min-h-[38px] px-2 sm:px-2.5 rounded-xl bg-[#07142B] text-[#FBBF24] border border-[#FBBF24]/50 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer hover:bg-[#0A1E46] transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Install</span>
+              </button>
+            )}
+
             <button
               onClick={() => setShowSearch(true)}
               aria-label="Search stocks"
@@ -762,6 +847,46 @@ export default function App() {
 
       {/* Main Scrollable Content */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-5 pt-4 pb-24">
+        {!isInstalled && !installDismissed && (
+          <div className="mb-4 bg-[#07142B] text-white rounded-2xl border border-[#FBBF24]/45 px-4 py-3 flex items-center justify-between gap-3 shadow-sm">
+            <div className="flex items-center gap-3 min-w-0">
+              <img
+                src={LOGO_SRC}
+                alt="BRAHMASTRA"
+                referrerPolicy="no-referrer"
+                className="w-10 h-10 rounded-xl border border-[#FBBF24]/60 object-cover shrink-0"
+              />
+              <div className="min-w-0">
+                <p className="font-display text-sm font-bold text-white truncate">
+                  Install BRAHMASTRA App
+                </p>
+                <p className="text-xs text-white/75 truncate">
+                  {isInstallable
+                    ? '1-tap install for full-screen mobile alerts'
+                    : isIOS
+                      ? 'Add to iPhone Home Screen in 2 taps'
+                      : 'Install on Android & iPhone home screen'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                onClick={handleInstallClick}
+                className="min-h-[40px] px-3.5 rounded-xl bg-[#FBBF24] hover:bg-[#FCD34D] text-[#07142B] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Install App
+              </button>
+              <button
+                onClick={dismissInstallBanner}
+                aria-label="Hide install banner"
+                className="min-w-[34px] min-h-[34px] rounded-lg flex items-center justify-center text-white/60 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
         {activeTab === 'market' && (
           <MarketTab
             watchlist={watchlist}
@@ -791,7 +916,11 @@ export default function App() {
             pushPermission={pushPermission}
             onRequestPush={handleRequestPush}
             onLogout={handleLogout}
-            onOpenClientLogin={() => setShowClientLogin(true)}
+            onOpenClientLogin={(mode = 'demo') => {
+              setLoginMode(mode);
+              setShowClientLogin(true);
+            }}
+            onOpenPaymentQr={() => setShowPaymentQr(true)}
             onOpenChat={() => {
               setShowChat(true);
               setChatUnread(0);
@@ -884,9 +1013,29 @@ export default function App() {
       {/* Modals */}
       <ClientLoginModal
         open={showClientLogin}
+        initialMode={loginMode}
         onClose={() => setShowClientLogin(false)}
         onSuccess={handleClientLoginSuccess}
       />
+      {session.role === 'client' && session.client && (
+        <PaymentQrModal
+          open={showPaymentQr || (Boolean(session.client.isExpired) && !showChat)}
+          forced={Boolean(session.client.isExpired)}
+          client={session.client}
+          onClose={() => setShowPaymentQr(false)}
+          onSubmitted={(updatedClient) => {
+            setSession((prev) =>
+              prev.role === 'client' ? {...prev, client: updatedClient} : prev
+            );
+          }}
+          onOpenChat={() => {
+            setShowPaymentQr(false);
+            setShowChat(true);
+            setChatUnread(0);
+          }}
+          onLogout={handleLogout}
+        />
+      )}
       <DeskLoginModal
         open={showDeskLogin}
         onClose={() => setShowDeskLogin(false)}
@@ -900,6 +1049,7 @@ export default function App() {
         latestEvent={latestChatEvent}
         onOpenClientLogin={() => {
           setShowChat(false);
+          setLoginMode('demo');
           setShowClientLogin(true);
         }}
       />
@@ -921,6 +1071,9 @@ export default function App() {
       <InstallGuideModal
         open={showInstallGuide}
         onClose={() => setShowInstallGuide(false)}
+        isInstallable={isInstallable}
+        isIOS={isIOS}
+        onNativeInstall={handleInstallClick}
       />
     </div>
   );
