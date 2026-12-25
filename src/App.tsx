@@ -140,6 +140,13 @@ export default function App() {
       return false;
     }
   });
+  const [deactivatedNotice, setDeactivatedNotice] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('brh_deactivated_notice');
+    } catch {
+      return null;
+    }
+  });
   const [selectedStock, setSelectedStock] = useState<StockItem | null>(null);
   const [liveQuoteQuery, setLiveQuoteQuery] = useState('');
   const [toast, setToast] = useState<ToastAlert | null>(null);
@@ -245,9 +252,51 @@ export default function App() {
     }
   }, [acknowledgeItems]);
 
+  const wipeLocalAppData = useCallback(async (message: string) => {
+    try {
+      localStorage.clear();
+      sessionStorage.clear();
+      localStorage.setItem('brh_deactivated_notice', message);
+    } catch {
+      // ignore
+    }
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
+    } catch {
+      // ignore
+    }
+    setDeactivatedNotice(message);
+    setSession({authenticated: false, role: 'guest'});
+    roleRef.current = 'guest';
+    setShowChat(false);
+    setShowPaymentQr(false);
+    setChatUnread(0);
+    setClients([]);
+    setEmployees([]);
+    setItems([]);
+  }, []);
+
   const checkSession = useCallback(async () => {
     try {
       const me = await apiRequest<SessionState>('/api/auth/me');
+      if (me.deactivated) {
+        await wipeLocalAppData(
+          me.message ||
+            'Your account has been deactivated by Brahmastra Desk. Local app data and cached files have been cleared from this device. Please remove/uninstall this app icon from your home screen.'
+        );
+        return me;
+      }
       setSession(me);
       roleRef.current = me.role;
       return me;
@@ -257,7 +306,7 @@ export default function App() {
       roleRef.current = 'guest';
       return guest;
     }
-  }, []);
+  }, [wipeLocalAppData]);
 
   // Boot sequence: restore persistent 30-day session + initial feed
   useEffect(() => {
@@ -515,7 +564,28 @@ export default function App() {
       }
     });
 
-    es.addEventListener('session:revoked', () => {
+    es.addEventListener('session:revoked', (evt) => {
+      try {
+        const data = JSON.parse((evt as MessageEvent).data || '{}') as {
+          wipe?: boolean;
+          reason?: string;
+        };
+        if (data.wipe) {
+          wipeLocalAppData(
+            data.reason ||
+              'Your account has been deactivated by Brahmastra Desk. All local app data and cached files have been cleared. Please remove/uninstall this app from your home screen.'
+          );
+          return;
+        }
+        setToast({
+          id: `logout_${Date.now()}`,
+          label: 'Signed Out',
+          title: data.reason || 'You have been signed out from Brahmastra Desk.',
+          actionLabel: 'View Call',
+        });
+      } catch {
+        // ignore
+      }
       setSession({authenticated: false, role: 'guest'});
       roleRef.current = 'guest';
       setShowChat(false);
@@ -537,7 +607,7 @@ export default function App() {
       es.close();
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [booting, session.role, session.client?.id, session.employee?.id, acknowledgeItems, refreshFeed, refreshClients]);
+  }, [booting, session.role, session.client?.id, session.employee?.id, acknowledgeItems, refreshFeed, refreshClients, wipeLocalAppData]);
 
   const handleRequestPush = async () => {
     if (typeof Notification === 'undefined') return;
@@ -643,8 +713,76 @@ export default function App() {
     );
   }
 
+  // Full-screen locked notice when Admin deactivates a client & wipes local app data
+  if (deactivatedNotice) {
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-[#07142B] text-white p-5"
+        style={{
+          backgroundImage: `linear-gradient(180deg, rgba(7,20,43,0.88), rgba(7,20,43,0.97)), url(${HERO_BG_SRC})`,
+          backgroundSize: 'cover',
+          backgroundPosition: 'center',
+        }}
+      >
+        <div className="w-full max-w-md bg-white text-[#0F172A] rounded-3xl p-6 shadow-2xl space-y-4 text-center">
+          <img
+            src={LOGO_SRC}
+            alt="BRAHMASTRA"
+            referrerPolicy="no-referrer"
+            className="w-16 h-16 rounded-2xl border border-[#E11D48]/50 object-cover mx-auto"
+          />
+          <h1 className="font-display text-xl font-extrabold text-[#BE123C]">
+            Account Deactivated
+          </h1>
+          <p className="text-sm text-[#0F172A]/85 leading-relaxed">
+            {deactivatedNotice}
+          </p>
+          <div className="rounded-2xl bg-[#F4F6FA] border border-[#E2E8F0] p-4 text-left space-y-1.5">
+            <p className="text-xs font-bold text-[#0F3D8A]">
+              How to delete this app from your mobile:
+            </p>
+            <p className="text-xs text-[#0F172A]/80">
+              • <strong>Android:</strong> Long-press the BRAHMASTRA icon on your home screen → tap <strong>Uninstall / Remove</strong>.
+            </p>
+            <p className="text-xs text-[#0F172A]/80">
+              • <strong>iPhone:</strong> Long-press the BRAHMASTRA icon → tap <strong>Remove App / Delete Bookmark</strong>.
+            </p>
+          </div>
+          <button
+            onClick={() => {
+              try {
+                localStorage.removeItem('brh_deactivated_notice');
+              } catch {
+                // ignore
+              }
+              setDeactivatedNotice(null);
+              window.location.reload();
+            }}
+            className="w-full min-h-[46px] rounded-xl bg-[#0F3D8A] hover:bg-[#0A2C66] text-white text-sm font-bold cursor-pointer"
+          >
+            Check Account Status
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-[#F4F6FA] text-[#0F172A] flex flex-col">
+    <div className="min-h-screen bg-[#F4F6FA] text-[#0F172A] flex flex-col relative">
+      {/* Subtle Brahmastra Arrow Watermark Backdrop across the entire app */}
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 z-0 pointer-events-none select-none overflow-hidden"
+      >
+        <img
+          src={HERO_BG_SRC}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-cover object-center opacity-[0.44] saturate-[1.1] contrast-[1.06]"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#07142B]/22 via-[#07142B]/12 to-[#07142B]/28" />
+      </div>
+
       {/* In-App Dark Navy Toast Alert */}
       {toast && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-24px)] max-w-md animate-toast-slide">
@@ -846,7 +984,7 @@ export default function App() {
       </header>
 
       {/* Main Scrollable Content */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-5 pt-4 pb-24">
+      <main className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-3 sm:px-5 pt-4 pb-24">
         {!isInstalled && !installDismissed && (
           <div className="mb-4 bg-[#07142B] text-white rounded-2xl border border-[#FBBF24]/45 px-4 py-3 flex items-center justify-between gap-3 shadow-sm">
             <div className="flex items-center gap-3 min-w-0">

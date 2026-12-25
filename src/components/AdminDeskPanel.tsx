@@ -1,8 +1,10 @@
 import {useEffect, useState} from 'react';
 import {
+  Ban,
   Check,
   Copy,
   FolderPlus,
+  LogOut,
   MessageCircle,
   Megaphone,
   Plus,
@@ -108,7 +110,26 @@ export function AdminDeskPanel({
   });
   const [payBusy, setPayBusy] = useState(false);
 
+  // Permanent blacklist manager
+  const [blacklist, setBlacklist] = useState<
+    {mobile: string; email: string; clientId: string; name: string; reason: string; bannedAt: string}[]
+  >([]);
+
+  const fetchBlacklist = async () => {
+    try {
+      const res = await apiRequest<{
+        blacklist: {mobile: string; email: string; clientId: string; name: string; reason: string; bannedAt: string}[];
+      }>('/api/desk/blacklist');
+      setBlacklist(res.blacklist || []);
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
+    if (subTab === 'clients') {
+      fetchBlacklist();
+    }
     if (subTab !== 'payments') return;
     apiRequest<PaymentConfig>('/api/payment/info')
       .then((res) => setPayCfg(res))
@@ -375,9 +396,51 @@ export function AdminDeskPanel({
         body: JSON.stringify({active: !c.active}),
       });
       await onRefreshClients();
-      showToast('ok', `${c.id} ${!c.active ? 'activated' : 'blocked'}.`);
+      showToast(
+        'ok',
+        !c.active
+          ? `${c.id} reactivated.`
+          : `${c.id} deactivated — session revoked & local app cache wipe triggered.`
+      );
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Update failed.');
+    }
+  };
+
+  const handleForceLogout = async (c: AdminClientRecord) => {
+    try {
+      await apiRequest(`/api/desk/clients/${c.id}/force-logout`, {
+        method: 'POST',
+      });
+      await onRefreshClients();
+      showToast('ok', `${c.id} logged out from all devices.`);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Force logout failed.');
+    }
+  };
+
+  const handleBanClient = async (c: AdminClientRecord) => {
+    try {
+      await apiRequest(`/api/desk/clients/${c.id}/ban`, {
+        method: 'POST',
+        body: JSON.stringify({reason: 'Permanently revoked by admin'}),
+      });
+      await Promise.all([onRefreshClients(), fetchBlacklist()]);
+      showToast('ok', `${c.id} permanently banned, logged out & local data wiped.`);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Permanent ban failed.');
+    }
+  };
+
+  const handleUnban = async (mobile: string) => {
+    try {
+      await apiRequest(`/api/desk/blacklist/${encodeURIComponent(mobile)}`, {
+        method: 'DELETE',
+      });
+      await Promise.all([onRefreshClients(), fetchBlacklist()]);
+      showToast('ok', `Unbanned +91 ${mobile}.`);
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : 'Unban failed.');
     }
   };
 
@@ -885,7 +948,11 @@ export function AdminDeskPanel({
                   No clients registered yet. Clients are auto-assigned BRH-1001, BRH-1002… on first login or add one above.
                 </p>
               ) : (
-                clients.map((c) => (
+                clients.map((c) => {
+                  const isBanned = blacklist.some(
+                    (b) => b.mobile === c.mobile || (c.email && b.email === c.email.toLowerCase())
+                  );
+                  return (
                   <div
                     key={c.id}
                     className="px-3.5 py-3 flex flex-wrap items-center justify-between gap-3"
@@ -898,14 +965,16 @@ export function AdminDeskPanel({
                         </span>{' '}
                         <span
                           className={`text-xs font-sans font-semibold ${
-                            !c.active
-                              ? 'text-[#FDA4AF]'
-                              : c.online
-                                ? 'text-[#6EE7B7]'
-                                : 'text-white/55'
+                            isBanned
+                              ? 'text-[#FB7185]'
+                              : !c.active
+                                ? 'text-[#FDA4AF]'
+                                : c.online
+                                  ? 'text-[#6EE7B7]'
+                                  : 'text-white/55'
                           }`}
                         >
-                          · {!c.active ? 'Blocked' : c.online ? 'Online' : 'Offline'}
+                          · {isBanned ? 'Permanently Banned' : !c.active ? 'Blocked' : c.online ? 'Online' : 'Offline'}
                         </span>
                       </p>
                       <p className="text-xs text-white/60 font-mono truncate">
@@ -976,24 +1045,49 @@ export function AdminDeskPanel({
                       >
                         <Share2 className="w-3.5 h-3.5" /> Invite
                       </a>
-                      <button
-                        onClick={() => handleToggleClient(c)}
-                        className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1 cursor-pointer ${
-                          c.active
-                            ? 'bg-[#E11D48]/20 text-[#FDA4AF] hover:bg-[#E11D48]/30'
-                            : 'bg-[#059669]/25 text-[#6EE7B7] hover:bg-[#059669]/35'
-                        }`}
-                      >
-                        {c.active ? (
-                          <>
-                            <UserX className="w-3.5 h-3.5" /> Block
-                          </>
-                        ) : (
-                          <>
-                            <UserCheck className="w-3.5 h-3.5" /> Activate
-                          </>
-                        )}
-                      </button>
+                      {c.active && (
+                        <button
+                          onClick={() => handleForceLogout(c)}
+                          title={`Force logout ${c.id} from all devices`}
+                          className="min-h-[38px] px-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white/90 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <LogOut className="w-3.5 h-3.5" /> Logout
+                        </button>
+                      )}
+                      {!isBanned && (
+                        <button
+                          onClick={() => handleToggleClient(c)}
+                          className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1 cursor-pointer ${
+                            c.active
+                              ? 'bg-[#E11D48]/20 text-[#FDA4AF] hover:bg-[#E11D48]/30'
+                              : 'bg-[#059669]/25 text-[#6EE7B7] hover:bg-[#059669]/35'
+                          }`}
+                          title={
+                            c.active
+                              ? 'Deactivate client, clear local app data & show uninstall notice'
+                              : 'Reactivate client account'
+                          }
+                        >
+                          {c.active ? (
+                            <>
+                              <UserX className="w-3.5 h-3.5" /> Deactivate
+                            </>
+                          ) : (
+                            <>
+                              <UserCheck className="w-3.5 h-3.5" /> Activate
+                            </>
+                          )}
+                        </button>
+                      )}
+                      {!isBanned && (
+                        <button
+                          onClick={() => handleBanClient(c)}
+                          title="Permanently ban & wipe device — cannot log in again"
+                          className="min-h-[38px] px-2.5 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Ban className="w-3.5 h-3.5" /> Ban
+                        </button>
+                      )}
                       <button
                         onClick={() => handleDeleteClient(c.id)}
                         className="min-w-[38px] min-h-[38px] rounded-xl flex items-center justify-center text-white/60 hover:text-[#FDA4AF] hover:bg-[#E11D48]/15 cursor-pointer"
@@ -1003,9 +1097,54 @@ export function AdminDeskPanel({
                       </button>
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
+
+            {/* Permanently Blocked (Blacklist) */}
+            {blacklist.length > 0 && (
+              <div className="rounded-xl border border-[#E11D48]/40 bg-[#E11D48]/10 overflow-hidden">
+                <div className="px-3.5 py-2.5 border-b border-[#E11D48]/25 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Ban className="w-4 h-4 text-[#FDA4AF]" />
+                    <p className="text-xs font-bold text-[#FDA4AF]">
+                      Permanently Blocked (Blacklist) · {blacklist.length}
+                    </p>
+                  </div>
+                  <p className="text-[11px] text-white/65">
+                    Cannot log in again (Demo or Paid)
+                  </p>
+                </div>
+                <div className="divide-y divide-[#E11D48]/20">
+                  {blacklist.map((b) => (
+                    <div
+                      key={`${b.mobile}-${b.email}`}
+                      className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white font-mono">
+                          {b.clientId || 'BLOCKED'}{' '}
+                          <span className="font-sans font-medium text-white/90">
+                            · {b.name || 'Client'}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-white/70 font-mono truncate">
+                          +91 {b.mobile}
+                          {b.email ? ` · ${b.email}` : ''}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => handleUnban(b.mobile)}
+                        className="min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-[#6EE7B7] text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        <UserCheck className="w-3.5 h-3.5" /> Unban
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

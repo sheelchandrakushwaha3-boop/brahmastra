@@ -429,18 +429,42 @@ export function CallsTab({
 
       {/* Live Zee Business & CNBC Awaaz TV Calls */}
       {kindFilter === 'tv' ? (
-        <LiveTvCallsSection />
+        session.role === 'guest' ? (
+          <div className="bg-white border border-[#E2E8F0] rounded-2xl p-8 text-center">
+            <p className="font-display text-base font-bold text-[#0F172A]">
+              Sign in to View Live TV Calls
+            </p>
+            <p className="text-sm text-[#64748B] mt-1">
+              Choose 3-Day Free Demo or Paid (30 Days) above to access Zee Business &amp; CNBC Awaaz calls, trade alerts, and desk chat.
+            </p>
+          </div>
+        ) : (
+          <LiveTvCallsSection />
+        )
       ) : (
       /* Feed Cards */
       <div className="space-y-3.5">
         {filtered.length === 0 ? (
           <div className="bg-white border border-[#E2E8F0] rounded-2xl p-8 text-center">
-            <p className="font-display text-base font-bold text-[#0F172A]">
-              No matching calls or messages
-            </p>
-            <p className="text-sm text-[#64748B] mt-1">
-              Try clearing filters or selecting another call block.
-            </p>
+            {session.role === 'guest' ? (
+              <>
+                <p className="font-display text-base font-bold text-[#0F172A]">
+                  Sign in to View Live Calls
+                </p>
+                <p className="text-sm text-[#64748B] mt-1">
+                  Choose 3-Day Free Demo or Paid (30 Days) above to access live trade calls, market data, and desk chat.
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="font-display text-base font-bold text-[#0F172A]">
+                  No matching calls or messages
+                </p>
+                <p className="text-sm text-[#64748B] mt-1">
+                  Try clearing filters or selecting another call block.
+                </p>
+              </>
+            )}
           </div>
         ) : (
           filtered.map((item) => {

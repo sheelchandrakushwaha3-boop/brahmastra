@@ -125,6 +125,15 @@ interface StoredSession {
   expiresAt: number;
 }
 
+interface StoredBannedRecord {
+  mobile: string;
+  email: string;
+  clientId: string;
+  name: string;
+  reason: string;
+  bannedAt: string;
+}
+
 interface StoreData {
   adminPasswordHash: string;
   nextClientNumber: number;
@@ -135,6 +144,7 @@ interface StoreData {
   items: StoredFeedItem[];
   chatMessages: StoredChatMessage[];
   sessions: StoredSession[];
+  blacklist: StoredBannedRecord[];
   paymentConfig: StoredPaymentConfig;
 }
 
@@ -295,6 +305,7 @@ function createInitialStore(): StoreData {
     employees: [],
     chatMessages: [],
     sessions: [],
+    blacklist: [],
     paymentConfig: createDefaultPaymentConfig(),
   };
 }
@@ -323,6 +334,7 @@ function loadStore(): StoreData {
         sessions: Array.isArray(parsed.sessions)
           ? parsed.sessions.filter((s) => s && typeof s.expiresAt === 'number' && s.expiresAt > Date.now())
           : [],
+        blacklist: Array.isArray(parsed.blacklist) ? parsed.blacklist : [],
         paymentConfig:
           parsed.paymentConfig && typeof parsed.paymentConfig === 'object'
             ? {...createDefaultPaymentConfig(), ...parsed.paymentConfig}
@@ -710,10 +722,9 @@ function broadcastItemEvent(eventType: 'item:new' | 'item:update' | 'item:delete
   const deskPayload = formatItemForAdmin(full);
   for (const [cid, set] of clientSockets.entries()) {
     const c = store.clients.find((x) => x.id === cid);
-    if (c && isClientPlanExpired(c)) continue;
+    if (!c || !c.active || isBlacklisted(c.mobile, c.email) || isClientPlanExpired(c)) continue;
     for (const res of set) writeSse(res, eventType, clientPayload);
   }
-  for (const res of guestSockets) writeSse(res, eventType, clientPayload);
   for (const res of adminSockets) writeSse(res, eventType, deskPayload);
 }
 
@@ -765,6 +776,45 @@ app.disable('x-powered-by');
 app.use(express.json({limit: '7mb'}));
 app.use('/api', requireCsrfSafe);
 
+function isBlacklisted(mobile: string, email: string): StoredBannedRecord | undefined {
+  const m = String(mobile || '').replace(/\D/g, '').slice(-10);
+  const e = String(email || '').trim().toLowerCase();
+  return store.blacklist.find((b) => (m && b.mobile === m) || (e && b.email === e));
+}
+
+function requireAuthorizedAppAccess(req: Request, res: Response): StoredSession | null {
+  const session = resolveSession(req);
+  if (!session) {
+    res.status(401).json({error: 'Please sign in to access BRAHMASTRA data.'});
+    return null;
+  }
+  if (session.role === 'admin') return session;
+  if (session.role === 'employee') {
+    const emp = store.employees.find((e) => e.id === session.employeeId);
+    if (!emp || !emp.active) {
+      res.status(403).json({error: 'Employee account inactive.'});
+      return null;
+    }
+    return session;
+  }
+  const client = store.clients.find((c) => c.id === session.clientId);
+  if (!client || !client.active || isBlacklisted(client.mobile, client.email)) {
+    res.status(403).json({
+      code: 'BANNED',
+      error: 'Your access has been revoked by Brahmastra Desk.',
+    });
+    return null;
+  }
+  if (isClientPlanExpired(client)) {
+    res.status(402).json({
+      code: 'PLAN_EXPIRED',
+      error: 'Your plan has expired. Please complete payment via QR to continue.',
+    });
+    return null;
+  }
+  return session;
+}
+
 // --- Auth & Session ---
 
 app.get('/api/auth/me', (req: Request, res: Response) => {
@@ -796,8 +846,19 @@ app.get('/api/auth/me', (req: Request, res: Response) => {
     return;
   }
   const client = store.clients.find((c) => c.id === session.clientId);
-  if (!client || !client.active) {
-    res.json({authenticated: false, role: 'guest'});
+  const banned = client ? isBlacklisted(client.mobile, client.email) : undefined;
+  if (!client || !client.active || banned) {
+    res.json({
+      authenticated: false,
+      role: 'guest',
+      deactivated: Boolean((client && !client.active) || banned),
+      message:
+        banned
+          ? 'Your access has been permanently revoked by Brahmastra Desk. You cannot sign in again from this number/email. All local app data has been wiped.'
+          : client && !client.active
+            ? 'Your account has been deactivated by Brahmastra Desk. Local app data and cached files have been cleared from this device. Please remove/uninstall this app icon from your home screen.'
+            : undefined,
+    });
     return;
   }
   res.json({
@@ -826,10 +887,25 @@ app.post('/api/auth/client-login', (req: Request, res: Response) => {
     return;
   }
 
+  // Check permanent blacklist BEFORE allowing Demo or Paid login
+  const bannedEntry = isBlacklisted(mobile, email);
+  if (bannedEntry) {
+    res.status(403).json({
+      code: 'BANNED',
+      error:
+        'This mobile number / email has been permanently blocked by Brahmastra Desk and cannot sign in again.',
+    });
+    return;
+  }
+
   let client = store.clients.find((c) => c.mobile === mobile || c.email === email);
   if (client) {
     if (!client.active) {
-      res.status(403).json({error: 'This account is currently paused. Please contact Brahmastra Desk.'});
+      res.status(403).json({
+        code: 'DEACTIVATED',
+        error:
+          'Your account has been deactivated by Brahmastra Desk. Local app data has been cleared. Please remove/uninstall this app from your home screen.',
+      });
       return;
     }
     // Backfill legacy clients with no planExpiry
@@ -959,9 +1035,31 @@ app.get('/api/calls', (req: Request, res: Response) => {
     return;
   }
 
-  if (session?.role === 'client' && session.clientId) {
+  // Unauthenticated guests NEVER receive live trade calls or market info
+  if (!session) {
+    res.json({
+      blocks: sortedBlocks,
+      items: [],
+      summary: computeSummary(sortedItems),
+      accessExpired: false,
+      loginRequired: true,
+    });
+    return;
+  }
+
+  if (session.role === 'client' && session.clientId) {
     const client = store.clients.find((c) => c.id === session.clientId);
-    if (client && isClientPlanExpired(client)) {
+    if (!client || !client.active || isBlacklisted(client.mobile, client.email)) {
+      res.json({
+        blocks: sortedBlocks,
+        items: [],
+        summary: {totalCalls: 0, activeCalls: 0, targetHitCount: 0, slHitCount: 0, closedCount: 0, accuracyPct: 0},
+        accessExpired: false,
+        loginRequired: true,
+      });
+      return;
+    }
+    if (isClientPlanExpired(client)) {
       res.json({
         blocks: sortedBlocks,
         items: [],
@@ -972,12 +1070,13 @@ app.get('/api/calls', (req: Request, res: Response) => {
     }
   }
 
-  // Strictly clean client / guest response — never leaks deliveredClientIds, counts, or word "admin"
+  // Strictly clean active client / employee response — never leaks deliveredClientIds, counts, or word "admin"
   res.json({
     blocks: sortedBlocks,
     items: sortedItems.map(sanitizeItemForClient),
     summary: computeSummary(sortedItems),
     accessExpired: false,
+    loginRequired: false,
   });
 });
 
@@ -1201,7 +1300,11 @@ app.patch('/api/desk/clients/:id', requireAdmin, (req: Request, res: Response) =
       const set = clientSockets.get(client.id);
       if (set) {
         for (const r of set) {
-          writeSse(r, 'session:revoked', {reason: 'Account paused'});
+          writeSse(r, 'session:revoked', {
+            wipe: true,
+            reason:
+              'Your account has been deactivated by Brahmastra Desk. All local app data and cached files have been cleared. Please remove/uninstall this app from your home screen.',
+          });
           try {
             r.end();
           } catch {
@@ -1272,6 +1375,98 @@ app.patch('/api/desk/clients/:id', requireAdmin, (req: Request, res: Response) =
     },
     presence: getPresenceStats(),
   });
+});
+
+// Remote Force Logout (keeps account active, signs out all devices immediately)
+app.post('/api/desk/clients/:id/force-logout', requireAdmin, (req: Request, res: Response) => {
+  const client = store.clients.find((c) => c.id === req.params.id);
+  if (!client) {
+    res.status(404).json({error: 'Client not found.'});
+    return;
+  }
+  store.sessions = store.sessions.filter((s) => s.clientId !== client.id);
+  const set = clientSockets.get(client.id);
+  if (set) {
+    for (const r of set) {
+      writeSse(r, 'session:revoked', {
+        wipe: false,
+        reason: 'You have been signed out from Brahmastra Desk.',
+      });
+      try {
+        r.end();
+      } catch {
+        // ignore
+      }
+    }
+    clientSockets.delete(client.id);
+  }
+  saveStore();
+  broadcastPresenceToDesk();
+  res.json({ok: true, clientId: client.id});
+});
+
+// Permanent Ban / Blacklist (revokes sessions, wipes device data, blocks mobile & email forever)
+app.post('/api/desk/clients/:id/ban', requireAdmin, (req: Request, res: Response) => {
+  const client = store.clients.find((c) => c.id === req.params.id);
+  if (!client) {
+    res.status(404).json({error: 'Client not found.'});
+    return;
+  }
+  const reason =
+    String(req.body?.reason || '').trim().slice(0, 200) ||
+    'Your access has been permanently revoked by Brahmastra Desk. You cannot sign in again.';
+  client.active = false;
+  if (!isBlacklisted(client.mobile, client.email)) {
+    store.blacklist.push({
+      mobile: client.mobile,
+      email: client.email,
+      clientId: client.id,
+      name: client.name,
+      reason,
+      bannedAt: new Date().toISOString(),
+    });
+  }
+  store.sessions = store.sessions.filter((s) => s.clientId !== client.id);
+  const set = clientSockets.get(client.id);
+  if (set) {
+    for (const r of set) {
+      writeSse(r, 'session:revoked', {
+        wipe: true,
+        permanent: true,
+        reason:
+          'Your access has been permanently revoked by Brahmastra Desk. All local app data has been wiped and you cannot sign in again.',
+      });
+      try {
+        r.end();
+      } catch {
+        // ignore
+      }
+    }
+    clientSockets.delete(client.id);
+  }
+  saveStore();
+  broadcastPresenceToDesk();
+  res.json({ok: true, clientId: client.id, blacklistCount: store.blacklist.length});
+});
+
+app.get('/api/desk/blacklist', requireAdmin, (_req: Request, res: Response) => {
+  res.json({blacklist: store.blacklist});
+});
+
+app.delete('/api/desk/blacklist/:mobile', requireAdmin, (req: Request, res: Response) => {
+  const mobile = String(req.params.mobile || '').replace(/\D/g, '').slice(-10);
+  const idx = store.blacklist.findIndex((b) => b.mobile === mobile);
+  if (idx === -1) {
+    res.status(404).json({error: 'Banned entry not found.'});
+    return;
+  }
+  const removed = store.blacklist[idx];
+  store.blacklist.splice(idx, 1);
+  const existing = store.clients.find((c) => c.mobile === mobile || c.email === removed.email);
+  if (existing) existing.active = true;
+  saveStore();
+  broadcastPresenceToDesk();
+  res.json({ok: true, blacklist: store.blacklist});
 });
 
 // Delete client
@@ -1495,6 +1690,7 @@ app.delete('/api/desk/items/:id', requireAdmin, (req: Request, res: Response) =>
 // --- Brahmastra AI Market Assistant ---
 
 app.post('/api/ai/ask', async (req: Request, res: Response) => {
+  if (!requireAuthorizedAppAccess(req, res)) return;
   const question = String(req.body?.question || '').trim().slice(0, 800);
   if (!question) {
     res.status(400).json({error: 'Please enter a market question.'});
@@ -1614,6 +1810,7 @@ function handleGroundedError(res: Response, err: unknown, label: string): void {
 
 // 1. Live Daily FII / DII Cash & F&O Report
 app.get('/api/market/fii-dii', async (req: Request, res: Response) => {
+  if (!requireAuthorizedAppAccess(req, res)) return;
   const forceRefresh = req.query.refresh === '1';
   if (!forceRefresh && fiiDiiCache.entry && fiiDiiCache.entry.expiresAt > Date.now()) {
     res.json(fiiDiiCache.entry.data);
@@ -1660,6 +1857,7 @@ app.get('/api/market/fii-dii', async (req: Request, res: Response) => {
 
 // 2. Live NSE / BSE Share Price Checker
 app.get('/api/market/quote', async (req: Request, res: Response) => {
+  if (!requireAuthorizedAppAccess(req, res)) return;
   const rawQuery = String(req.query.symbol || '').trim().slice(0, 48);
   const cleaned = rawQuery.replace(/[^a-zA-Z0-9\s.&-]/g, '').trim();
   if (cleaned.length < 2) {
@@ -1720,6 +1918,7 @@ app.get('/api/market/quote', async (req: Request, res: Response) => {
 
 // 3. Zee Business & CNBC Awaaz Latest Stock Recommendations
 app.get('/api/market/tv-calls', async (req: Request, res: Response) => {
+  if (!requireAuthorizedAppAccess(req, res)) return;
   const channelRaw = String(req.query.channel || 'all').toLowerCase();
   const channel = channelRaw === 'zee' || channelRaw === 'cnbc' ? channelRaw : 'all';
   const forceRefresh = req.query.refresh === '1';

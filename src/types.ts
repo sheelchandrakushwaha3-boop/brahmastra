@@ -112,6 +112,8 @@ export interface SessionState {
   role: 'guest' | 'client' | 'employee' | 'admin';
   client?: ClientProfile;
   employee?: EmployeeProfile;
+  deactivated?: boolean;
+  message?: string;
 }
 
 export interface StockItem {

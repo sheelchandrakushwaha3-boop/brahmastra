@@ -49,6 +49,12 @@
   padding-top: max(0px, env(safe-area-inset-top));
 }
 
+/* Soft frosted white cards inside main so the Brahmastra watermark glows gently underneath */
+main .bg-white {
+  background-color: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(2px);
+}
+
 /* Hide scrollbars cleanly on horizontal chip/tab strips */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
